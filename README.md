@@ -19,8 +19,11 @@ it later and offers the choices `quick` skipped. Update with `claude plugin upda
 `/reload-plugins` (or a new session): `#stable` follows the releases, so an update installs the latest release.
 Added the marketplace without `#stable`? [Move it once](docs/releases.md#what-an-update-installs).
 
-New here? The [quickstart](docs/quickstart.md) takes you from this install to a reviewed pull request in a
-repository of your own.
+**[Watch the 1-minute demo](https://youtu.be/PjG8Qn52Rk0)** to see hga take a GitHub issue from triage through
+implementation, testing, and review.
+
+**[Follow the Quickstart](https://github.com/hgahub/claude-plugins/blob/stable/docs/quickstart.md)** to install hga
+and run it on a small issue in your own repository.
 
 ## Plugins
 
