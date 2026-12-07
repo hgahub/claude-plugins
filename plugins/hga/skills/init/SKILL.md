@@ -102,7 +102,7 @@ Otherwise start from `$INIT/templates/hga.config.json` and ask:
    (`gh project field-list <number> --owner <owner> --format json`): it needs a single-select status field with
    options for to-do, in progress, in review and done; map their names into `github.fields.status` and
    `github.statuses`. No in-review option: offer to add one on the board (Recommended), or map `in_review` to the
-   done option (one status for both, the behavior before 1.0). Recommend the board's built-in "Item closed"
+   done option (one status for both). Recommend the board's built-in "Item closed"
    workflow (→ Done).
    Iteration, Priority and Effort are used only if they exist.
 4. **Closing** (`labels.closing`): "GitHub's own — the PR's `Closes #n` closes the issue at merge

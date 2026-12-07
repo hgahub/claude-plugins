@@ -1201,8 +1201,10 @@ def cmd_metrics_record(a) -> int:
 # longest prefix of the model id. Cache writes at the 5-minute rate (1.25 × input; a 1-hour write costs 2 ×), and
 # Haiku 5.5 at its rate for prompts up to 100K tokens. An estimate of what the tokens would cost on the API —
 # not what a Claude subscription costs.
-API_PRICES_AS_OF = "2026-10-06"
+API_PRICES_AS_OF = "2026-11-03"
 API_PRICES: dict[str, tuple[float, float, float, float]] = {
+    "claude-fable-5-2": (8.0, 40.0, 10.0, 0.2),
+    "claude-mythos-5-2": (8.0, 40.0, 10.0, 0.2),
     "claude-fable-5-1": (10.0, 50.0, 12.5, 0.25),
     "claude-mythos-5-1": (10.0, 50.0, 12.5, 0.25),
     "claude-fable-5": (10.0, 50.0, 12.5, 1.0),
@@ -1213,7 +1215,7 @@ API_PRICES: dict[str, tuple[float, float, float, float]] = {
     "claude-opus-4-7": (5.0, 25.0, 6.25, 0.5),
     "claude-opus-4-6": (5.0, 25.0, 6.25, 0.5),
     "claude-opus-4-5": (5.0, 25.0, 6.25, 0.5),
-    "claude-sonnet-5-5": (2.0, 10.0, 2.5, 0.2),
+    "claude-sonnet-5-5": (2.0, 10.0, 2.5, 0.1),
     "claude-sonnet-5": (2.0, 10.0, 2.5, 0.2),
     "claude-sonnet-4": (3.0, 15.0, 3.75, 0.3),
     "claude-haiku-5-5": (0.1, 0.5, 0.125, 0.01),

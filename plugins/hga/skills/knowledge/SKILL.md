@@ -71,7 +71,8 @@ current state too. If it differs, today's observation wins — and fix the page.
 
 New findings go to **`notes/`** (lasting, citable) or **`inbox/`** (raw). Canonical pages (`apps/`,
 `environments/`, `architecture/`, `quality/`) change only with evidence: append a **dated section** and link the
-detailed note. Write in the configured `language`.
+detailed note. Write in the team's language: `team_language` in a repository's view (`HGA config --repo`),
+otherwise `language` — a repository's own `language` is for its GitHub text only.
 
 Frontmatter of every page:
 
@@ -115,6 +116,7 @@ stay uncommitted.
 |---|---|---|
 | 0 | committed and pushed; or no remote / not a git repository / nothing to commit | the last line has the SHA |
 | 1 | validation failed, nothing committed | fix the listed errors (also in committed pages your change breaks), run again |
+| 2 | nothing done: the folder is missing, a path is outside the knowledge base, or the knowledge base is not its repository's top folder | fix the call or the `knowledge_dir` setting, run again |
 | 3 | the lock was not free in time | run again; if it persists, show the lock's owner line |
 | 4 | the commit failed (or someone committed by hand meanwhile — nothing is overwritten) | show git's error; for the latter, run again |
 | 5 | committed, but pull or push failed (a rebase conflict is aborted too) | say the change exists only on this machine; running again retries; resolve a conflict with the user |

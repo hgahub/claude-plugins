@@ -210,8 +210,7 @@ triage in auto mode.
    - the label is `ready-for-agent`, and `HGA deps` shows no open prerequisite;
    - **at most `parallel.max_per_repo` running implementations per repository** (default 2): the rows of
      `mcp__ccd_session_mgmt__list_sessions` (`linked: true`) titled `hga:issue <repo>#` that are working (not
-     idle, not archived). Implementations launched by an earlier plugin version as scheduled tasks
-     (`hga-issue-<repo>-*`) count too while they have a `running` run according to `list_task_runs`;
+     idle, not archived);
    - it does not collide with any running implementation's issue (same function, file, data format — from the
      issues' "Implementation" sections and the open PRs' files). On a collision,
      `HGA block <owner/repo> <n> --by <running issue>`, and the issue starts after it;
@@ -258,8 +257,9 @@ triage in auto mode.
    **Without those tools** (CLI, web), launch nothing: give the user the same prompt in a code block, and the
    command to start it in the repository's main checkout (`claude "<prompt>"`), then continue with branch C.
 4. **Check:** `mcp__ccd_session_mgmt__get_session` on the returned id: it runs, and its `parentSessionId` is
-   this session. Wherever its `cwd` is, **do not stop it** — `hga:issue` never switches branches outside the main
-   checkout. The report says where it started.
+   this session. Wherever its `cwd` is, **do not stop it** — `hga:issue` never switches branches or commits in the
+   main checkout or in its starting folder; it works in its own `../<repo>-<n>` worktree. The report says where it
+   started.
 5. **Report:** the issue and the session's link (`[hga:issue <repo>#<n>](#<session_id>)`), the `HGA meta` line,
    the **expected risk class** with its reason (Common frame), and if any, the label proposal and the differing
    field proposals. Then back to branch C.
@@ -269,9 +269,7 @@ triage in auto mode.
 7. **Cleanup (branch C, point 1):** archive the subtask (`mcp__ccd_session_mgmt__archive_session`) when the
    issue is Done, the PR is `MERGED`, and the session has finished the post-merge steps too (according to
    `list_events`). **Archiving the triage archives its subtasks too**: if the triage has to be closed while an
-   implementation is not merged yet, detach it first (`mcp__ccd_session_mgmt__detach_session`). A scheduled task
-   from an earlier plugin version (`hga-issue-*`) is deleted under the same conditions with
-   `delete_scheduled_task` (deleting it archives its session).
+   implementation is not merged yet, detach it first (`mcp__ccd_session_mgmt__detach_session`).
 
 **Done** when the subtask runs and the report gave its link — or the report
 named the condition (or the card) the issue is waiting for, or (without the tools) the user has the prompt.
