@@ -181,10 +181,11 @@ error from its output — on another host it is usually the user's credentials, 
 
 - **Standing permission for the Slack claim** (only with Slack): show `$INIT/templates/claude-md-snippet.md`
   filled in with the channel, and ask whether to append it to `~/.claude/CLAUDE.md`. It lets `/hga:issue` post
-  the claim and the final report in that channel without asking each time; everything else still needs approval.
-  Say in the question what a no means: Slack stays on, but every `/hga:issue` run stops twice for an approval —
-  before the claim and before the report — so an unattended run waits at its first step. A yes suits someone who
-  starts runs and leaves them; a no suits someone who wants to see each message before it is posted.
+  the claim in that channel without asking each time. The final report, a reply in the claim's thread, is part of
+  the workflow either way; every other Slack message still needs approval. Say in the question what a no means:
+  Slack stays on, but every `/hga:issue` run stops for an approval before the claim, so an unattended run waits at
+  its first step. A yes suits someone who starts runs and leaves them; a no suits someone who wants to see the
+  claim before it is posted.
   Append it only on an explicit yes, and never edit other parts of the file.
 - **Triage labels** in repositories the user names: `ready-for-agent`, `ready-for-human`, `needs-info`, the
   status labels (`in-progress`, `in-review`, without a board), and the closing label (with `labels.closing`). `HGA triage-state` and `HGA status-set` also create
