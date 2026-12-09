@@ -1,5 +1,6 @@
 """The planning skills must reach their bundled scripts on every host from the one installed copy."""
 
+import json
 from pathlib import Path
 import re
 
@@ -69,3 +70,12 @@ def test_skill_text_is_host_neutral(skill):
 @pytest.mark.parametrize("skill", ("issue", "dashboard"))
 def test_claude_only_skills_say_so(skill):
     assert "**Claude Code only.**" in text(skill).split("\n## ", 1)[0]
+
+
+def test_codex_manifest_switches_off_the_claude_hooks():
+    # Codex reads hooks/hooks.json from the plugin root unless its manifest defines hooks. That file is Claude Code's
+    # mod module list ({"modules": [...]}), which Codex 0.175.0 reports as "failed to parse plugin hooks config:
+    # unknown field `modules`". Exactly an empty object stops the discovery; an empty list does not (measured).
+    codex = json.loads((PLUGIN / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    assert codex["hooks"] == {}
+    assert "modules" in json.loads((PLUGIN / "hooks" / "hooks.json").read_text(encoding="utf-8"))

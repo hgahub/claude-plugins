@@ -22,7 +22,8 @@ installs the version it reads there) and the `hga` entry of `.claude-plugin/mark
    folder): add the marketplace from the PR's branch (`codex plugin marketplace add hgahub/hga-plugins --ref
    <branch>`), `codex plugin add hga@hga-plugins` without a hooks error, the five planning skills listed, each one
    running a bundled script, and a `/hga:issue` request answered as Claude Code only. Update the cells, the date and
-   the Codex version.
+   the Codex version. On Windows, start the TUI with `codex --no-daemon` when `CODEX_HOME` is a long path: the
+   background server's control socket path then exceeds `SUN_LEN`, and the TUI does not start (codex-cli 0.175.0).
 5. Commit, push and open a PR. Wait for CI, then merge. Do not tag the feature branch: squash and rebase
    merges can change its commit SHA.
 
