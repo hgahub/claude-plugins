@@ -39,7 +39,7 @@ const fileName = (path: string) => path.replaceAll('\\', '/').split('/').pop() ?
 type Run = { exitCode: number; stdout: string; stderr: string }
 
 // Stands in for the engine: repository, home folder, state files, `HGA config`, `HGA next` and usage from memory.
-function engine(on: On, opts: { next?: Run; config?: object; registerFails?: boolean; storeStub?: boolean; files?: Record<string, object>; store?: Record<string, unknown> } = {}) {
+function engine(on: On, opts: { next?: Run; config?: object; registerFails?: boolean; storeStub?: { commands: string[]; exitCode: number; stderr: string }; files?: Record<string, object>; store?: Record<string, unknown> } = {}) {
   const files = { ...FILES, ...opts.files }
   const runs: (readonly string[])[] = []
   const opened: string[] = []
@@ -66,8 +66,9 @@ function engine(on: On, opts: { next?: Run; config?: object; registerFails?: boo
   on('process.run', ($, e) => {
     runs.push(e.argv)
     const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: '', isStdoutTruncated: false })
-    if (opts.storeStub && e.argv[0] === 'python3') {
-      return { value: { exitCode: 49, stdout: '', stderr: 'Python was not found; run without arguments to install from the Microsoft Store', isStdoutTruncated: false } } as never
+    if (opts.storeStub?.commands.includes(e.argv[0]!)) {
+      const { exitCode, stderr } = opts.storeStub
+      return { value: { exitCode, stdout: '', stderr, isStdoutTruncated: false } } as never
     }
     if (e.argv.includes('config')) return { value: ok(JSON.stringify(opts.config ?? CONFIG)) } as never
     if (e.argv.includes('next')) return { value: opts.next ?? ok(JSON.stringify(NEXT)) } as never
@@ -213,14 +214,38 @@ test('if HGA next fails, the error shows, running issues still do', async ($, on
   expect(drawn).toContain('loading…')
 })
 
+const STUB_EN = 'Python was not found; run without arguments to install from the Microsoft Store'
+// The same alias on a Hungarian Windows: localized text, so only the exit code tells it apart.
+const STUB_HU = 'A Python nem található. A Microsoft Store-ból való telepítéshez futtassa a parancsot argumentumok nélkül'
+
 test('Windows: the Microsoft Store python3 alias is skipped, python runs the helper', async ($, on) => {
-  const s = engine(on, { storeStub: true })
+  const s = engine(on, { storeStub: { commands: ['python3'], exitCode: 49, stderr: STUB_EN } })
   await start($)
   await triage($)
   const drawn = await pane($)
   expect(drawn).not.toContain('Python was not found')
   expect(drawn).toContain('CSV export ignores the date filter')
   expect(s.nexts().map(r => r[0])).toEqual(['python3', 'python'])
+})
+
+test('Windows, localized: both Store aliases are skipped by exit code, the py launcher runs the helper', async ($, on) => {
+  const s = engine(on, { storeStub: { commands: ['python3', 'python'], exitCode: 49, stderr: STUB_HU } })
+  await start($)
+  await triage($)
+  const drawn = await pane($)
+  expect(drawn).not.toContain('Python nem található')
+  expect(drawn).toContain('CSV export ignores the date filter')
+  expect(s.nexts().map(r => r[0])).toEqual(['python3', 'python', 'py'])
+  expect(s.nexts()[2]![1]).toBe('-3')
+})
+
+test('Windows, no Python at all: the error names the Store alias, not its localized text', async ($, on) => {
+  engine(on, { storeStub: { commands: ['python3', 'python', 'py'], exitCode: 9009, stderr: STUB_HU } })
+  await start($)
+  await triage($)
+  const drawn = await pane($)
+  expect(drawn).not.toContain('Python nem található')
+  expect(drawn).toContain('Microsoft Store alias, no Python installed')
 })
 
 test('loading the triage skill activates and opens; another skill does not', async ($, on) => {
