@@ -139,17 +139,17 @@ instead. **not available**: the feature does not run there. **not tested**: nobo
 | Feature | Claude Code CLI | Desktop app | Cloud session | Codex CLI |
 |---|---|---|---|---|
 | Install from the marketplace, skills listed | works | works | not tested | works |
-| [`/hga:init`](skills/init/SKILL.md) | works | works | not tested | CODEX_INIT |
-| [`/hga:intent`](skills/intent/SKILL.md) | works | works | not tested | CODEX_INTENT |
-| [`/hga:new-issue`](skills/new-issue/SKILL.md) | works | works | not tested | CODEX_NEWISSUE |
-| [`/hga:triage`](skills/triage/SKILL.md) branches A–C | works | works | not tested | CODEX_TRIAGE |
-| [`/hga:issue`](skills/issue/SKILL.md) | works | works | not tested | CODEX_ISSUE |
-| [`/hga:knowledge`](skills/knowledge/SKILL.md) | works | works | not tested | CODEX_KNOWLEDGE |
+| [`/hga:init`](skills/init/SKILL.md) | works | works | not tested | works |
+| [`/hga:intent`](skills/intent/SKILL.md) | works | works | not tested | works — the fast lane stops at the issue: its `/hga:issue` step runs only under Claude Code |
+| [`/hga:new-issue`](skills/new-issue/SKILL.md) | works | works | not tested | works |
+| [`/hga:triage`](skills/triage/SKILL.md) branches A–C | works | works | not tested | works — branches A and B measured, C not tested |
+| [`/hga:issue`](skills/issue/SKILL.md) | works | works | not tested | not available — answers with the Claude Code command |
+| [`/hga:knowledge`](skills/knowledge/SKILL.md) | works | works | not tested | works |
 | [Panes and progress band](#the-panes) (`/hga:issue` needs their hooks module) | not tested — the `mcp__hga__*` tools load, the display was not checked | works | not tested | not available — the skills go on without them |
-| `/hga:triage` parallel launch (branch D) | degraded — no session tools: prints the prompt to start the implementation by hand | works | not tested | CODEX_D |
+| `/hga:triage` parallel launch (branch D) | degraded — no session tools: prints the prompt to start the implementation by hand | works | not tested | not available — answers with the `/hga:triage launch <issue URL>` command |
 | Live test, built-in browser | not available — the live test uses Claude in Chrome if the session has it | works | not tested | not available — part of `/hga:issue` |
 | Live test, Claude in Chrome | not tested — `claude -p` loads no Chrome tools (`claude --chrome` enables them) | works | not tested | not available — part of `/hga:issue` |
-| [`/hga:dashboard`](skills/dashboard/SKILL.md) | works | works | not tested | CODEX_DASHBOARD |
+| [`/hga:dashboard`](skills/dashboard/SKILL.md) | works | works | not tested | not available — answers with the Claude Code command |
 | Slack claims and reports (with a Slack MCP connector) | works | works | not tested | not available — part of `/hga:issue` |
 
 Checked on Windows 11, Claude Code 2.1.314 (CLI) and 2.1.309 (desktop app), 2026-10-30; the CLI there (2.1.336,
@@ -158,7 +158,10 @@ run `py -3`, then `python`, instead of `python3` (`python` alone can be the Micr
 Claude Code 2.1.325 (desktop app), 2026-11-18: `/hga:issue` end to end (four runs), `/hga:knowledge` and the issue
 pane work; the CLI there (2.1.327, 2026-11-24) ran the plugin's validation and pane tests, its `claude -p` live start was not
 checked (expired login). Linux: not tested. Codex CLI column: codex-cli 0.175.0 on Windows 11, 2026-12-09, in a
-clean Codex profile (CODEX_NOTE).
+clean Codex profile: `hga:init quick`, a knowledge base check, a full `hga:intent` to a `hga:new-issue` issue in
+`hgahub/hga-demo` and `hga:triage` A–B, from a working folder and a home folder whose paths contain a space; every
+question waited for its answer. Codex asks before each command its sandbox does not allow; on Windows that includes
+every knowledge base commit (`kb_commit.py`), because the sandbox does not let Git write its validation snapshot.
 
 ### Versioning and stability
 
