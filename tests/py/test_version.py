@@ -15,15 +15,60 @@ ROOT = Path(__file__).resolve().parents[2]
 version = runpy.run_path(str(ROOT / "scripts/version.py"))
 
 
+MANIFEST_DIRS = (".claude-plugin", ".codex-plugin", ".agents")
+
+
+def versioned_manifests():
+    """Every plugin or marketplace manifest in the repository that carries hga's version, found independently of
+    scripts/version.py: a manifest a host reads but the release script does not reconcile would ship stale."""
+    # Tracked files only: a checkout can hold other worktrees (.claude/worktrees/) or a virtualenv with their own
+    # copies, which are not this repository's manifests.
+    tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", "*.json"], capture_output=True,
+                             check=True).stdout.decode("utf-8").split("\0")
+    found = []
+    for name in sorted(filter(None, tracked)):
+        rel = Path(name)
+        path = ROOT / rel
+        if rel.name not in ("plugin.json", "marketplace.json"):
+            continue
+        if not (set(rel.parts[:-1]) & set(MANIFEST_DIRS) or rel.parent == Path("plugins/hga")):
+            continue
+        if any("version" in holder for holder in hga_holders(json.loads(path.read_text(encoding="utf-8")))):
+            found.append(rel)
+    return found
+
+
+def hga_holders(data):
+    """The objects in a manifest that describe hga: the plugin manifest itself, or its marketplace entries."""
+    if data.get("name") == "hga":
+        return [data]
+    return [e for e in data.get("plugins", []) if isinstance(e, dict) and e.get("name") == "hga"]
+
+
 def copy_manifests(root):
-    for path in (version["PLUGIN"], version["MARKETPLACE"]):
+    for path in versioned_manifests():
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / path, root / path)
 
 
+def test_every_versioned_manifest_is_reconciled(tmp_path):
+    # A Codex manifest (plugins/hga/.codex-plugin/plugin.json) carries the version too: Codex installs the
+    # version it reads there, so a release that leaves it behind ships a stale number. Each one must be checked.
+    paths = versioned_manifests()
+    assert Path("plugins/hga/.codex-plugin/plugin.json") in paths
+    for path in paths:
+        copy_manifests(tmp_path)
+        data = json.loads((tmp_path / path).read_text(encoding="utf-8"))
+        for holder in hga_holders(data):
+            holder["version"] = "99.99.99"
+        (tmp_path / path).write_text(json.dumps(data), encoding="utf-8")
+        with pytest.raises(ValueError, match="differ"):
+            version["check"](tmp_path)
+
+
 def test_bump_keeps_manifests_in_sync_and_preserves_metadata(tmp_path):
     copy_manifests(tmp_path)
-    paths = (version["PLUGIN"], version["MARKETPLACE"])
+    paths = versioned_manifests()
     before = [json.loads((tmp_path / path).read_text(encoding="utf-8")) for path in paths]
     current = version["check"](tmp_path)
     major, minor, patch = version["version_tuple"](current)
@@ -31,15 +76,18 @@ def test_bump_keeps_manifests_in_sync_and_preserves_metadata(tmp_path):
     version["bump"](target, tmp_path)
     assert version["check"](tmp_path, f"v{target}") == target
     after = [json.loads((tmp_path / path).read_text(encoding="utf-8")) for path in paths]
-    before[0]["version"] = target
-    next(entry for entry in before[1]["plugins"] if entry["name"] == "hga")["version"] = target
+    for data in after:
+        assert [holder["version"] for holder in hga_holders(data)] == [target]
+    for data in before:
+        for holder in hga_holders(data):
+            holder["version"] = target
     assert after == before
 
 
 @pytest.mark.parametrize("invalid", ["1.2", "v1.2.3", "01.2.3", "1.2.3-rc.1", "1.2.3+build", "1.2.3\n", None])
 def test_invalid_version_does_not_write(tmp_path, invalid):
     copy_manifests(tmp_path)
-    paths = (version["PLUGIN"], version["MARKETPLACE"])
+    paths = versioned_manifests()
     before = [(tmp_path / path).read_bytes() for path in paths]
     with pytest.raises(ValueError, match="stable X.Y.Z"):
         version["bump"](invalid, tmp_path)
@@ -75,6 +123,10 @@ def test_installs_follow_stable():
         adds = [line for line in (ROOT / doc).read_text(encoding="utf-8").splitlines()
                 if line.startswith("claude plugin marketplace add ")]
         assert adds == ["claude plugin marketplace add hgahub/hga-plugins#stable"], doc
+        # Codex pins the branch with --ref: the documented Codex install follows the releases as well.
+        codex = [line for line in (ROOT / doc).read_text(encoding="utf-8").splitlines()
+                 if line.startswith("codex plugin marketplace add ")]
+        assert codex == ["codex plugin marketplace add hgahub/hga-plugins --ref stable"], doc
 
 
 def stable_step() -> str:

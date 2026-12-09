@@ -11,11 +11,33 @@ Makes a GitHub issue from an accepted intent.md. It goes on the board untriaged 
 `/hga:triage`'s branch C finds it and its branch A starts from the intent.
 
 - `HGA` = `python3 "${CLAUDE_PLUGIN_ROOT}/skills/issue/scripts/hga_issue.py"`,
-  `ICHK` = `python3 "${CLAUDE_PLUGIN_ROOT}/skills/intent/scripts/intent_check.py"` (`python` on Windows). Spell
-  them out in every Bash call — a shell variable does not split in zsh.
+  `ICHK` = `python3 "${CLAUDE_PLUGIN_ROOT}/skills/intent/scripts/intent_check.py"`. Spell them out in every
+  Bash or shell call — a shell variable does not split in zsh.
 - `K` = `knowledge_dir` from `HGA config` (default `~/.hga/knowledge`). Once step 1 names the repository,
   `HGA config --repo <owner/repo>` with the intent's `repo`: its `language` is the issue's language (a
   repository may set its own); the intent stays in `team_language`.
+
+## Hosts
+
+The same files run under Claude Code and Codex; nothing here is copied per host.
+
+- **Script paths** below begin with the plugin root. Claude Code fills it in, so they arrive absolute; where a path
+  still begins with a `${…}` variable (Codex), put the plugin root in its place before running it: this file is
+  `<root>/skills/<skill>/SKILL.md`, so the root is two folders up from this file's own folder. The shell does not
+  know the variable.
+- **Interpreter:** `python3` below means `python3`; on Windows `py -3`, then `python` — `python` alone can be the
+  Microsoft Store alias, which fails.
+- **Questions:** where this skill asks with `AskUserQuestion`, use the host's question tool (Claude Code:
+  `AskUserQuestion`; Codex: `request_user_input`, where available); without one, ask in text with the options
+  numbered, the recommended one first, and stop until the user answers.
+- **Other skills:** `hga:<name>` (or `/hga:<name>`) is a skill of this plugin. Load it the way the host loads
+  skills (Claude Code: the Skill tool); otherwise read `<root>/skills/<name>/SKILL.md` and follow it. A command this
+  skill gives the user as `/hga:<name> …` is a Claude Code slash command; Codex has none for skills, so there give
+  it as `$hga:<name> …` (the `$` skill picker), or as plain text: "use hga:<name> …".
+- **Claude Code only:** `/hga:issue`, `/hga:dashboard`, the panes and the band (the `mcp__hga__*` tools) and
+  triage branch D. On another host, where this skill reaches one, say in one line that it runs only under Claude
+  Code and give the command to run there (for example `/hga:issue <issue URL>`), then go on with the rest or stop
+  where the step ends — never start it halfway.
 
 ## Steps
 

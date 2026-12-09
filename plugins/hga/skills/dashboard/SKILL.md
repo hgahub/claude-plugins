@@ -7,6 +7,9 @@ argument-hint: "[refresh]"
 
 # Metrics dashboard
 
+**Claude Code only.** On another host (Codex, for example) start nothing: answer in one line that this skill
+runs only under Claude Code, with the command to run there (`/hga:dashboard`).
+
 A colorful, interactive dashboard on claude.ai over the `/hga:issue` runs, filterable by repository and period,
 built on the claude.ai **Data** artifact type (called **Dashboard** until late 2026; a dashboard made then is
 the same kind of artifact and is refreshed as it is).

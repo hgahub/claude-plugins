@@ -1,8 +1,8 @@
 # Releases
 
 The `hga` plugin uses stable `X.Y.Z` versions and matching `vX.Y.Z` Git tags.
-Its version must agree in `plugins/hga/.claude-plugin/plugin.json` and the `hga` entry of
-`.claude-plugin/marketplace.json`. The root npm package is private build tooling, not a published package.
+Its version must agree in `plugins/hga/.claude-plugin/plugin.json`, `plugins/hga/.codex-plugin/plugin.json` (Codex
+installs the version it reads there) and the `hga` entry of `.claude-plugin/marketplace.json`. The root npm package is private build tooling, not a published package.
 
 ## Prepare a version PR
 
@@ -12,12 +12,20 @@ Its version must agree in `plugins/hga/.claude-plugin/plugin.json` and the `hga`
    covers needs a major version and a migration note in the PR (what changes, what users run, what
    `/hga:init check` detects); the experimental panes do not. While below 1.0, use a minor increment for breaking
    changes and call them out in the PR.
-3. Run `python3 scripts/version.py --set X.Y.Z` with the chosen version. This updates both manifests;
-   it does not commit, tag or push. Review both changes and describe the release's user-visible changes
+3. Run `python3 scripts/version.py --set X.Y.Z` with the chosen version. This updates every manifest that
+   carries the version; it does not commit, tag or push. Review the changes and describe the release's user-visible changes
    and any migration steps in the PR.
 4. Re-check the [compatibility table](../plugins/hga/README.md#compatibility) with the current Claude Code:
    update the cells you measured, its "Checked on" line, and the Claude Code version in both mod-API notes
    (`README.md`, `plugins/hga/README.md`). A cell nobody measured stays "not tested".
+   Measure the Codex column again too, with the current Codex CLI in a clean profile (`CODEX_HOME` set to an empty
+   folder): add the marketplace from the PR's branch (`codex plugin marketplace add hgahub/hga-plugins --ref
+   <branch>`), `codex plugin add hga@hga-plugins` without a hooks error, the five planning skills listed, each one
+   running a bundled script, and a `/hga:issue` request answered as Claude Code only. Update the cells, the date and
+   the Codex version. On Windows, start the TUI with `codex --no-daemon` when `CODEX_HOME` is a long path: the
+   background server's control socket path then exceeds `SUN_LEN`, and the TUI does not start (codex-cli 0.175.0).
+   Start it with `-a on-request -s workspace-write` too, and in a new thread after the Windows sandbox setup: a
+   thread started before that setup refused every command without asking ("`sandbox_approval` is false").
 5. Commit, push and open a PR. Wait for CI, then merge. Do not tag the feature branch: squash and rebase
    merges can change its commit SHA.
 
@@ -38,7 +46,7 @@ git push origin refs/tags/vX.Y.Z
 
 The tag push is the publication decision. `.github/workflows/release.yml` then:
 
-1. Requires the tagged commit to be in `origin/main` and the tag to match both manifests.
+1. Requires the tagged commit to be in `origin/main` and the tag to match every manifest.
 2. Calls the full existing CI workflow at the tagged revision: Python tests on Linux, macOS and Windows,
    plugin validation, pane tests and the TypeScript check. The documentation path exclusions do not apply
    to this reusable-workflow call.

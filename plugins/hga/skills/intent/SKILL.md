@@ -22,6 +22,28 @@ done*. The intent goes into the knowledge base, an issue is made from it, and th
 **Ask only a question whose answer changes the outcome**; a non-blocking uncertainty goes under "Open
 questions" instead of holding up the work.
 
+## Hosts
+
+The same files run under Claude Code and Codex; nothing here is copied per host.
+
+- **Script paths** below begin with the plugin root. Claude Code fills it in, so they arrive absolute; where a path
+  still begins with a `${…}` variable (Codex), put the plugin root in its place before running it: this file is
+  `<root>/skills/<skill>/SKILL.md`, so the root is two folders up from this file's own folder. The shell does not
+  know the variable.
+- **Interpreter:** `python3` below means `python3`; on Windows `py -3`, then `python` — `python` alone can be the
+  Microsoft Store alias, which fails.
+- **Questions:** where this skill asks with `AskUserQuestion`, use the host's question tool (Claude Code:
+  `AskUserQuestion`; Codex: `request_user_input`, where available); without one, ask in text with the options
+  numbered, the recommended one first, and stop until the user answers.
+- **Other skills:** `hga:<name>` (or `/hga:<name>`) is a skill of this plugin. Load it the way the host loads
+  skills (Claude Code: the Skill tool); otherwise read `<root>/skills/<name>/SKILL.md` and follow it. A command this
+  skill gives the user as `/hga:<name> …` is a Claude Code slash command; Codex has none for skills, so there give
+  it as `$hga:<name> …` (the `$` skill picker), or as plain text: "use hga:<name> …".
+- **Claude Code only:** `/hga:issue`, `/hga:dashboard`, the panes and the band (the `mcp__hga__*` tools) and
+  triage branch D. On another host, where this skill reaches one, say in one line that it runs only under Claude
+  Code and give the command to run there (for example `/hga:issue <issue URL>`), then go on with the rest or stop
+  where the step ends — never start it halfway.
+
 ## Common frame
 
 - **Planning, not implementation.** No claim (a claim announces implementation work; writing an intent is
@@ -37,8 +59,8 @@ questions" instead of holding up the work.
   headings and the scenario keywords stay English, the gate looks for them), `language` of the repository's view
   (the issue body), `knowledge_dir`, `github.project`.
 - **Helper scripts:** `ICHK` = `python3 "${CLAUDE_PLUGIN_ROOT}/skills/intent/scripts/intent_check.py"`;
-  `HGA` = `python3 "${CLAUDE_PLUGIN_ROOT}/skills/issue/scripts/hga_issue.py"` (`python` on Windows). Spell them
-  out in every Bash call — a shell variable does not split in zsh.
+  `HGA` = `python3 "${CLAUDE_PLUGIN_ROOT}/skills/issue/scripts/hga_issue.py"`. Spell them out in every Bash or
+  shell call — a shell variable does not split in zsh.
 - **Pane (the hga plugin's intent pane and the band above the prompt).** If the session has the
   `mcp__hga__intent` tool, call it **at every station change** (`step` + `state`: `in_progress` / `done` /
   `skipped`, `evidence`: one short line), and after every `ICHK --json` with `sections`, `questions` and
@@ -111,7 +133,7 @@ out bigger gets the standard gates.
 | 2 | Interview | `skipped` — nothing to ask |
 | 3 | Research | `skipped`, or `done` if a detail needed a look (with the SHA) |
 | 4 | Draft | the issue body (below) in the scratchpad; no `ICHK` — it checks an intent.md |
-| 5 | Approval | one `AskUserQuestion`: "Create the issue and implement it now (Recommended)" / "Create the issue only" / "Write a full intent instead" (→ station 2) |
+| 5 | Approval | one `AskUserQuestion`: "Create the issue and implement it now (Recommended)" / "Create the issue only" / "Write a full intent instead" (→ station 2); outside Claude Code, without the first option (`/hga:issue` runs only there), "Create the issue only" is the recommended one |
 | 6 | Knowledge base | `skipped` — no note; the issue and the PR are the record |
 | 7 | Issue | created directly, not through `/hga:new-issue` (that needs an intent.md) |
 | 8 | Handoff | `/hga:issue` in this session, or the command for it |
@@ -138,7 +160,8 @@ out bigger gets the standard gates.
 `HGA triage-state <owner/repo> <n> ready-for-agent` — the fast lane is its triage. Report `issue` to the pane.
 
 **Station 8:** with "implement it now" and `HGA repo-check <owner/repo>` OK, load the `hga:issue` skill with the
-issue URL in this session; otherwise give `/hga:issue <issue URL>` for the repository's checkout.
+issue URL in this session; otherwise give `/hga:issue <issue URL>` for the repository's checkout. Outside Claude
+Code, give that command with the one-line "Claude Code only" answer ("Hosts").
 
 ### 2. Interview
 
@@ -280,7 +303,7 @@ only", this station is `skipped`.
 
 - `HGA repo-check <owner/repo>`: if this session runs in the repository's main checkout, load the `hga:triage`
   skill with the issue URL (A. assess → B. finalize → D. launch, by the triage's rules; branch B's questions are the
-  user's).
+  user's; outside Claude Code the triage stops after B — branch D runs only under Claude Code).
 - Otherwise the report gives the command for the repository's triage session: `/hga:triage <issue URL>`.
 
 ## Report

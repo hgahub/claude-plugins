@@ -25,6 +25,20 @@ claude plugin install hga@hga-plugins
 Start Claude Code and run `/hga:init quick`. It sets up a local knowledge base with the defaults (status labels,
 GitHub comments, local review) after at most two questions. Run `/hga:init` later to change any of it.
 
+**On Codex** the planning chain installs from the same branch, but this guide's implementation run (step 3) does
+not: `/hga:issue`, `/hga:dashboard`, the panes and the progress band, and triage's parallel launch run only under
+Claude Code.
+
+```
+codex plugin marketplace add hgahub/hga-plugins --ref stable
+codex plugin add hga@hga-plugins
+```
+
+Then ask Codex for the quick setup: "Use hga:init quick." Codex has no slash commands for skills: call one by name
+in plain text ("Use hga:init quick.") or pick it from the `$` skill list (`$hga:init`); `/hga:init` answers
+"Unrecognized command". From there `hga:intent`, `hga:new-issue` and `hga:triage` (assess, finalize, next) work as
+under Claude Code, sharing the same configuration and knowledge base.
+
 ## 2. Pick a repository and file a small issue
 
 Use a repository of yours that has tests, or create a new small one for the first run:
