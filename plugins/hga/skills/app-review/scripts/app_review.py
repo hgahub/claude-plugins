@@ -114,8 +114,10 @@ def _same(a: Any, b: Any) -> bool:
 
 
 def _shown(text: str) -> str:
-    """A value quoted in an error message, unless it looks like a credential."""
-    return "(a value that looks like a credential)" if any(rx.search(text) for _l, rx in SECRET_PATTERNS) else text
+    """Text for an error message, with any part that looks like a credential masked."""
+    for _label, rx in SECRET_PATTERNS:
+        text = rx.sub("(masked: looks like a credential)", text)
+    return text
 
 
 WHEN_RE = re.compile(r"^([0-9]{4})-([0-9]{2})-([0-9]{2})(?:T([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?)?")
@@ -221,7 +223,7 @@ def _record_of(path: str, report: Any) -> str:
     i = int(m.group(1))
     rec = report["checks"][i] if isinstance(report, dict) and isinstance(report.get("checks"), list) else None
     cid = rec.get("check_id") if isinstance(rec, dict) else None
-    return f"checks[{i}] {cid}" if isinstance(cid, str) else f"checks[{i}]"
+    return f"checks[{i}] {_shown(cid)}" if isinstance(cid, str) else f"checks[{i}]"
 
 
 def validate(report: Any, schema: Optional[dict] = None) -> list[dict]:
@@ -230,7 +232,8 @@ def validate(report: Any, schema: Optional[dict] = None) -> list[dict]:
     errors: list[dict] = []
 
     def add(path: str, rule: str, message: str) -> None:
-        errors.append({"record": _record_of(path, report), "rule": rule, "path": path, "message": message})
+        # Nothing that looks like a credential is echoed: not a check_id, not a key in the path (Codex, PR #122).
+        errors.append({"record": _record_of(path, report), "rule": rule, "path": _shown(path), "message": message})
 
     for path, message in schema_errors(report, schema, schema, ""):
         rule = "unknown-dimension" if re.fullmatch(r"checks\[\d+\]\.dimension", path) else "schema"
@@ -251,7 +254,7 @@ def validate(report: Any, schema: Optional[dict] = None) -> list[dict]:
             cid = rec.get("check_id")
             if isinstance(cid, str):
                 if cid in seen:
-                    add(p, "duplicate-check-id", f"`{cid}` is already used by checks[{seen[cid]}]")
+                    add(p, "duplicate-check-id", f"`{_shown(cid)}` is already used by checks[{seen[cid]}]")
                 else:
                     seen[cid] = i
             for j, ev in enumerate(rec.get("evidence") if isinstance(rec.get("evidence"), list) else []):

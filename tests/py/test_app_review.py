@@ -106,6 +106,13 @@ def test_errors_do_not_echo_credentials():
     assert all(token not in e["message"] for e in errs)
     r = report(dict(rec(), **{token: 1}))
     assert all(token not in e["message"] for e in ar.validate(r))
+    # A token as the check_id, twice (Codex review on PR #122): not in the record, the path, the message or the CLI.
+    low = "ghp_" + "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8"  # lowercase: it even matches the check_id pattern
+    r = report(rec(check_id=low), rec(check_id=low, status="failed"), rec(extra={low: "x"}))
+    errs = ar.validate(r)
+    assert {e["rule"] for e in errs} >= {"credential", "duplicate-check-id"}
+    assert all(low not in json.dumps(e) for e in errs)
+    assert all(low not in ar.format_error("r.json", e) for e in errs)
 
 
 def test_rule_ok_or_failed_without_evidence():
