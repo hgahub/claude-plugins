@@ -21,7 +21,28 @@ implementation session. The request decides which branch runs:
 points are branch B's questions; the launch is automatic. Outside continuous mode, B ends with a question
 instead (B.9). It stops when there is no issue to assess, when the
 5-hour plan usage is above `parallel.usage_ceiling_pct` (`mcp__ccd_session_mgmt__get_usage`, where available),
-or when you stop it.
+or when you stop it. Outside Claude Code there is no branch D: continuous mode runs C → A → B and ends each issue
+with the one-line "Claude Code only" answer for its launch ("Hosts").
+
+## Hosts
+
+The same files run under Claude Code and Codex; nothing here is copied per host.
+
+- **Script paths** below begin with the plugin root. Claude Code fills it in, so they arrive absolute; where a path
+  still begins with a `${…}` variable (Codex), put the plugin root in its place before running it: this file is
+  `<root>/skills/<skill>/SKILL.md`, so the root is two folders up from this file's own folder. The shell does not
+  know the variable.
+- **Interpreter:** `python3` below means `python3`; on Windows `py -3`, then `python` — `python` alone can be the
+  Microsoft Store alias, which fails.
+- **Questions:** where this skill asks with `AskUserQuestion`, use the host's question tool (Claude Code:
+  `AskUserQuestion`; Codex: `request_user_input`, where available); without one, ask in text with the options
+  numbered, the recommended one first, and stop until the user answers.
+- **Other skills:** `hga:<name>` (or `/hga:<name>`) is a skill of this plugin. Load it the way the host loads
+  skills (Claude Code: the Skill tool); otherwise read `<root>/skills/<name>/SKILL.md` and follow it.
+- **Claude Code only:** `/hga:issue`, `/hga:dashboard`, the panes and the band (the `mcp__hga__*` tools) and
+  triage branch D. On another host, where this skill reaches one, say in one line that it runs only under Claude
+  Code and give the command to run there (for example `/hga:issue <issue URL>`), then go on with the rest or stop
+  where the step ends — never start it halfway.
 
 ## Common frame
 
@@ -66,8 +87,7 @@ or when you stop it.
   issue launches like any other** — no extra approval; the `hga:issue` run asks the maintainer where its high
   gates need them.
 - **Bodies and comments** go through a scratchpad file and `--body-file` (a heredoc breaks on apostrophes).
-- **Helper script:** `HGA` = `python3 "${CLAUDE_PLUGIN_ROOT}/skills/issue/scripts/hga_issue.py"` (`python` on
-  Windows) — `config`, `repo-check`, `status`, `track`, `deps`, `block`, `triage-state`, `meta`, `next`,
+- **Helper script:** `HGA` = `python3 "${CLAUDE_PLUGIN_ROOT}/skills/issue/scripts/hga_issue.py"` — `config`, `repo-check`, `status`, `track`, `deps`, `block`, `triage-state`, `meta`, `next`,
   `midnight`. Spell it out in every Bash call — a shell variable does not split in zsh.
 - **Triage panel.** With the `mcp__hga__phase` tool, call it at **every branch change** (`branch` A–D, `issue`
   `owner/repo#n`, `step`: one short line), at **every verdict** of branch A (`verdicts`: `current` 2,
@@ -171,7 +191,9 @@ validated, and the worktree is gone.
    prerequisites.
 9. With `ready-for-agent`: in continuous mode, or if the request asked for a launch, branch D follows without
    asking. Otherwise ask (`AskUserQuestion`): "Launch a parallel implementation now (Recommended)", "Not now" —
-   the user may want to implement it in this session, or only prepare issues.
+   the user may want to implement it in this session, or only prepare issues. Outside Claude Code, do not ask:
+   say in one line that the launch runs only under Claude Code, with the command for it there
+   (`/hga:triage launch <issue URL>`).
 
 **Done** when the body, the edges and the label are read back (after a split: for each part, and the parent's
 body), the note is validated, and (outside continuous mode) the user answered the launch question.
@@ -201,6 +223,9 @@ body), the note is validated, and (outside continuous mode) the user answered th
 the collision check.
 
 ## D. Launch — a parallel implementation session
+
+**Claude Code only.** On another host, answer a launch request in one line — it runs only under Claude Code,
+with the command for it there (`/hga:triage launch <issue URL>`) — and start nothing.
 
 A `ready-for-agent` issue is taken end to end by a new `hga:issue` session, started as this session's
 **subtask** (`mcp__ccd_session__start_session`) in its own worktree, with the triage's permission mode — run the

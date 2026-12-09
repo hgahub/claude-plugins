@@ -11,9 +11,29 @@ A shared, file-based knowledge base about the team's applications and environmen
 any directory. Every claim carries a date and a source: treat it as evidence with a shelf life, not as facts.
 
 **Where:** `knowledge_dir` in `HGA config` (default `~/.hga/knowledge`), where `HGA` =
-`python3 "${CLAUDE_PLUGIN_ROOT}/skills/issue/scripts/hga_issue.py"` (`python` on Windows; spell it out in every
-Bash call — a shell variable does not split in zsh). If the folder does not exist, say so and suggest
+`python3 "${CLAUDE_PLUGIN_ROOT}/skills/issue/scripts/hga_issue.py"` (spell it out in every Bash or shell
+call — a shell variable does not split in zsh). If the folder does not exist, say so and suggest
 `/hga:init` — do not answer from memory. `KB` = `${CLAUDE_PLUGIN_ROOT}/skills/knowledge/scripts`.
+
+## Hosts
+
+The same files run under Claude Code and Codex; nothing here is copied per host.
+
+- **Script paths** below begin with the plugin root. Claude Code fills it in, so they arrive absolute; where a path
+  still begins with a `${…}` variable (Codex), put the plugin root in its place before running it: this file is
+  `<root>/skills/<skill>/SKILL.md`, so the root is two folders up from this file's own folder. The shell does not
+  know the variable.
+- **Interpreter:** `python3` below means `python3`; on Windows `py -3`, then `python` — `python` alone can be the
+  Microsoft Store alias, which fails.
+- **Questions:** where this skill asks with `AskUserQuestion`, use the host's question tool (Claude Code:
+  `AskUserQuestion`; Codex: `request_user_input`, where available); without one, ask in text with the options
+  numbered, the recommended one first, and stop until the user answers.
+- **Other skills:** `hga:<name>` (or `/hga:<name>`) is a skill of this plugin. Load it the way the host loads
+  skills (Claude Code: the Skill tool); otherwise read `<root>/skills/<name>/SKILL.md` and follow it.
+- **Claude Code only:** `/hga:issue`, `/hga:dashboard`, the panes and the band (the `mcp__hga__*` tools) and
+  triage branch D. On another host, where this skill reaches one, say in one line that it runs only under Claude
+  Code and give the command to run there (for example `/hga:issue <issue URL>`), then go on with the rest or stop
+  where the step ends — never start it halfway.
 
 ## What is where
 

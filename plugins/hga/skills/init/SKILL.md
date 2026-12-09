@@ -11,8 +11,8 @@ argument-hint: "[quick | new | join <git URL> | check]"
 both, step by step, and can be re-run any time: if something already exists, it shows it and only fills in what
 is missing. It never overwrites a non-empty folder or an existing configuration without asking.
 
-`HGA` = `python3 "${CLAUDE_PLUGIN_ROOT}/skills/issue/scripts/hga_issue.py"` (`python` on Windows; spell it out in
-every Bash call — a shell variable does not split in zsh). `INIT` = `${CLAUDE_PLUGIN_ROOT}/skills/init`,
+`HGA` = `python3 "${CLAUDE_PLUGIN_ROOT}/skills/issue/scripts/hga_issue.py"` (spell it out in every Bash or
+shell call — a shell variable does not split in zsh). `INIT` = `${CLAUDE_PLUGIN_ROOT}/skills/init`,
 `KB` = `${CLAUDE_PLUGIN_ROOT}/skills/knowledge/scripts`.
 
 Configuration has two layers (`HGA config` prints the merged result, with the files it came from):
@@ -26,11 +26,33 @@ Ask every choice with `AskUserQuestion`, after detecting what you can so the opt
 argument, skip the matching question: `new`, `join <URL>`, or `check` (steps 1, 6, 7 and 8 only). `quick`
 follows its own section, "Quick setup", at the end.
 
+## Hosts
+
+The same files run under Claude Code and Codex; nothing here is copied per host.
+
+- **Script paths** below begin with the plugin root. Claude Code fills it in, so they arrive absolute; where a path
+  still begins with a `${…}` variable (Codex), put the plugin root in its place before running it: this file is
+  `<root>/skills/<skill>/SKILL.md`, so the root is two folders up from this file's own folder. The shell does not
+  know the variable.
+- **Interpreter:** `python3` below means `python3`; on Windows `py -3`, then `python` — `python` alone can be the
+  Microsoft Store alias, which fails.
+- **Questions:** where this skill asks with `AskUserQuestion`, use the host's question tool (Claude Code:
+  `AskUserQuestion`; Codex: `request_user_input`, where available); without one, ask in text with the options
+  numbered, the recommended one first, and stop until the user answers.
+- **Other skills:** `hga:<name>` (or `/hga:<name>`) is a skill of this plugin. Load it the way the host loads
+  skills (Claude Code: the Skill tool); otherwise read `<root>/skills/<name>/SKILL.md` and follow it.
+- **Claude Code only:** `/hga:issue`, `/hga:dashboard`, the panes and the band (the `mcp__hga__*` tools) and
+  triage branch D. On another host, where this skill reaches one, say in one line that it runs only under Claude
+  Code and give the command to run there (for example `/hga:issue <issue URL>`), then go on with the rest or stop
+  where the step ends — never start it halfway.
+
 ## 1. Prerequisites
 
 Run `HGA doctor` and show its table. Before the first setup, the knowledge base and the configuration rows say
 "not set up yet — run /hga:init": that is expected, steps 2–4 create them. Required: Python 3.9+, git, `gh` logged in with the `repo` scope,
-and the `code-review` skill — every PR's review runs it, whatever `review.provider` is (`/hga:issue` step 8).
+and, under Claude Code, the `code-review` skill — every PR's review runs it, whatever `review.provider` is
+(`/hga:issue` step 8). On another host the issue workflow does not run, so its row is `n/a · /hga:issue runs
+only under Claude Code` and does not block the setup.
 `doctor` cannot see skills: check this session's skill list yourself, and add the line to the table (`ok` or
 `MISSING · comes with Claude Code: claude update, then a new session`). Optional:
 `uv` (live tests of Python apps), the `project` scope (only with a project board: `gh auth refresh -s project`),

@@ -7,6 +7,9 @@ argument-hint: "<issue URL | owner/repo#number> [e.g. https://github.com/acme/we
 
 # Issue workflow
 
+**Claude Code only.** On another host (Codex, for example) start nothing: answer in one line that this skill
+runs only under Claude Code, with the command to run there (`/hga:issue <issue URL>`).
+
 Takes one issue from the claim to the report. The claim comes before the work, In review before the cleanup, and the
 report last, because only the report may say that everything is finished.
 
