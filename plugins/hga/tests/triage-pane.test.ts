@@ -39,14 +39,19 @@ const fileName = (path: string) => path.replaceAll('\\', '/').split('/').pop() ?
 type Run = { exitCode: number; stdout: string; stderr: string }
 
 // Stands in for the engine: repository, home folder, state files, `HGA config`, `HGA next` and usage from memory.
-function engine(on: On, opts: { next?: Run; config?: object; registerFails?: boolean; storeStub?: { commands: string[]; exitCode: number; stderr: string }; files?: Record<string, object>; store?: Record<string, unknown> } = {}) {
+function engine(on: On, opts: { next?: Run; config?: object; registerFails?: boolean; storeStub?: { commands: string[]; exitCode: number; stderr: string }; files?: Record<string, object>; store?: Record<string, unknown>; remote?: string } = {}) {
   const files = { ...FILES, ...opts.files }
+  // The session's remote; a test may change it (a renamed repository, another origin).
+  const session = { remote: opts.remote ?? 'https://github.com/acme/web-app.git' }
   const runs: (readonly string[])[] = []
   const opened: string[] = []
   const toasts: string[] = []
   const registered: string[] = []
   const clock = mock.clock(on, { now: T0 })
-  mock.store(on, opts.store)
+  // The plugin's store, in an object the test can read (what the pane saved).
+  const stored: Record<string, unknown> = { ...opts.store }
+  on('store.get', ($, e) => ({ value: stored[e.key] }) as never)
+  on('store.set', ($, e) => { stored[e.key] = e.value; return { value: undefined } as never })
   mock.env(on, { USERPROFILE: 'C:/Users/test', OS: 'Windows_NT' })
   on('session.start', ($, e) => e as never)
   on('command.register', ($, e) => {
@@ -57,7 +62,7 @@ function engine(on: On, opts: { next?: Run; config?: object; registerFails?: boo
   on('ui.toast', ($, e) => { toasts.push(e.text); return { value: undefined } as never })
   on('tool.register', ($, e) => { registered.push(e.name); return { value: undefined } as never })
   on('session.id', () => ({ value: 's0' }) as never)
-  on('session.repo', () => ({ value: { root: 'C:/repo', remote: 'https://github.com/acme/web-app.git' } }) as never)
+  on('session.repo', () => ({ value: { root: 'C:/repo', remote: session.remote } }) as never)
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 1 }, rateLimits: [{ kind: 'five_hour', percentUsed: 34.4 }] } }) as never)
   on('fs.exists', () => ({ value: true }) as never)
   on('fs.list', () => ({ value: Object.keys(files).map(name => ({ name, kind: 'file' })) }) as never)
@@ -79,7 +84,7 @@ function engine(on: On, opts: { next?: Run; config?: object; registerFails?: boo
   on('ui.render', { component: 'SessionMode' }, ($, e) => h($.ui.resolve(e).Box, { key: 'engine' }) as never)
   on('tool.call', { tool: 'Bash' }, () => ({ result: 'ok' }) as never)
   const nexts = () => runs.filter(r => r.includes('next'))
-  return { runs, nexts, opened, toasts, clock, registered, files, reads }
+  return { runs, nexts, opened, toasts, clock, registered, files, reads, session, stored }
 }
 
 // The desktop app runs Claude Code in SDK mode: at start there is no surface, and it is not interactive.
@@ -549,6 +554,80 @@ test('the dashboard comes back when the session is reopened', async ($, on) => {
   await start($)
   await s.clock.advance(0)
   expect(s.opened).toEqual(['🧭 web-app'])
+})
+
+// #121: a renamed repository (or a changed origin). The runs started after it name their state files after the new
+// name; a pane that kept the old one counted none of them.
+const RENAMED = { issue: 'acme/new-name#7', verb: 'fix', startedAt: T0 - 10 * MIN, updatedAt: T0 - MIN, session: 's7', steps: steps(3, 3) }
+
+test('a repository from the remote follows the remote: after a rename the next refresh counts the new name\'s runs', async ($, on) => {
+  const s = engine(on, { remote: 'git@github.com:acme/old-name.git' })
+  await start($)
+  await triage($)
+  let drawn = await pane($)
+  expect(drawn).toContain('"old-name · triage"')
+  expect(drawn).toContain('"0/2"')
+  s.session.remote = 'git@github.com:acme/new-name.git'
+  s.files['acme-new-name-7.json'] = RENAMED
+  await s.clock.advance(10_000)
+  drawn = await pane($)
+  expect(drawn).toContain('"new-name · triage"')
+  expect(drawn).toContain('"1/2"')
+  expect(drawn).toContain('new-name#7')
+  // the issue list is asked again under the new name, the open pane's title follows, the session keeps the new name
+  expect(s.nexts().at(-1)!.slice(-3)).toEqual(['next', 'acme/new-name', '--json'])
+  expect(s.opened.at(-1)).toBe('🧭 new-name')
+  expect(s.stored['triage:s0']).toEqual({ repo: 'acme/new-name', open: true, given: false })
+  // a remote that is not GitHub (or none) does not take the repository away
+  s.session.remote = 'https://gitlab.com/acme/elsewhere.git'
+  await s.clock.advance(10_000)
+  expect(await pane($)).toContain('"new-name · triage"')
+})
+
+test('a repository given with /triage-pane <owner/repo> stays when the remote points elsewhere', async ($, on) => {
+  const s = engine(on)
+  await start($)
+  await triage($, 'acme/api')
+  s.session.remote = 'git@github.com:acme/new-name.git'
+  s.files['acme-new-name-7.json'] = RENAMED
+  await s.clock.advance(10_000)
+  expect((await triage($, 'refresh')).text).toBe('Dashboard refreshed.')
+  await s.clock.advance(6 * MIN)
+  const drawn = await pane($)
+  expect(drawn).toContain('"api · triage"')
+  expect(drawn).toContain('api#42')
+  expect(drawn).not.toContain('new-name#7')
+  expect(s.nexts().every(r => r.includes('acme/api'))).toBe(true)
+  expect(s.stored['triage:s0']).toEqual({ repo: 'acme/api', open: true, given: true })
+})
+
+// A saved value from before #121 has no `given`: it counts as from the remote, the usual case (triage runs in the
+// repository's main checkout).
+for (const [name, saved] of [
+  ['after a restore a repository from the remote still follows it', { repo: 'acme/old-name', open: true, given: false }],
+  ['after a restore a value saved without the flag counts as from the remote', { repo: 'acme/old-name', open: true }],
+] as const) {
+  test(name, async ($, on) => {
+    const s = engine(on, { store: { 'triage:s0': saved }, remote: 'git@github.com:acme/new-name.git', files: { 'acme-new-name-7.json': RENAMED } })
+    await start($)
+    await s.clock.advance(0)
+    const drawn = await pane($)
+    expect(drawn).toContain('"new-name · triage"')
+    expect(drawn).toContain('new-name#7')
+    expect(s.opened).toEqual(['🧭 new-name'])
+    // saved under the new name, still open: never as closed in between
+    expect(s.stored['triage:s0']).toEqual({ repo: 'acme/new-name', open: true, given: false })
+  })
+}
+
+test('after a restore a given repository stays, whatever the remote says', async ($, on) => {
+  const s = engine(on, { store: { 'triage:s0': { repo: 'acme/api', open: true, given: true } }, remote: 'git@github.com:acme/new-name.git', files: { 'acme-new-name-7.json': RENAMED } })
+  await start($)
+  await s.clock.advance(10_000)
+  const drawn = await pane($)
+  expect(drawn).toContain('"api · triage"')
+  expect(drawn).not.toContain('new-name#7')
+  expect(s.opened).toEqual(['🧭 api'])
 })
 
 // The same URLs as the Python test (test_github_repo_recognizes_github_remotes).
