@@ -74,10 +74,10 @@ small, clear request → /hga:intent (fast lane) ───────→ /hga:i
 
 ## Where you decide
 
-Claude stops and asks before anything that leaves your machine or cannot be undone:
+Claude stops and asks before these steps, which leave your machine or cannot be undone:
 
-- posting a message or comment on your behalf ([slack] the claim in {{SLACK_CHANNEL}} only if you gave standing
-  permission in `~/.claude/CLAUDE.md`);
+- [no slack] posting a message or comment on your behalf other than the claim and the report on the issue, the PR and replies to review comments;
+- [slack] posting a message or comment on your behalf other than the report in the claim's thread, the PR and replies to review comments — the claim in {{SLACK_CHANNEL}} goes without asking only if you gave standing permission in `~/.claude/CLAUDE.md`;
 - closing the review when the rounds stop paying off;
 - closing an issue as not needed or duplicate;
 - [closing label] closing an issue after the merge, with the label `{{CLOSING_LABEL}}`;

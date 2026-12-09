@@ -56,7 +56,9 @@ const STEP_SPEC = {
     "The state of one step of the hga:issue workflow, for the user's side pane. Call it on every state change: " +
     'when a step starts (in_progress), finishes (done, with the read-back evidence), is skipped (skipped, with the reason) ' +
     "or does not apply to this change's risk class (not_applicable, with the `HGA risk` line as evidence). " +
-    'A different issue id starts a new pane.',
+    'A different issue id starts a new pane. It refuses a done for steps 3, 5, 7, 8 and 9 without a passing ' +
+    '`HGA evidence` record made since the step last went in_progress, and a done for step 12 while any of steps 0–11 ' +
+    'is still open; the answer then says what is missing. Otherwise it answers `<issue>: N/13 done.`',
   isDeferred: false,
   inputSchema: {
     type: 'object',

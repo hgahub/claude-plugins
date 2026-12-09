@@ -102,7 +102,7 @@ Otherwise start from `$INIT/templates/hga.config.json` and ask:
    (`gh project field-list <number> --owner <owner> --format json`): it needs a single-select status field with
    options for to-do, in progress, in review and done; map their names into `github.fields.status` and
    `github.statuses`. No in-review option: offer to add one on the board (Recommended), or map `in_review` to the
-   done option (one status for both, the behavior before 1.0). Recommend the board's built-in "Item closed"
+   done option (one status for both). Recommend the board's built-in "Item closed"
    workflow (→ Done).
    Iteration, Priority and Effort are used only if they exist.
 4. **Closing** (`labels.closing`): "GitHub's own — the PR's `Closes #n` closes the issue at merge
@@ -181,10 +181,11 @@ error from its output — on another host it is usually the user's credentials, 
 
 - **Standing permission for the Slack claim** (only with Slack): show `$INIT/templates/claude-md-snippet.md`
   filled in with the channel, and ask whether to append it to `~/.claude/CLAUDE.md`. It lets `/hga:issue` post
-  the claim and the final report in that channel without asking each time; everything else still needs approval.
-  Say in the question what a no means: Slack stays on, but every `/hga:issue` run stops twice for an approval —
-  before the claim and before the report — so an unattended run waits at its first step. A yes suits someone who
-  starts runs and leaves them; a no suits someone who wants to see each message before it is posted.
+  the claim in that channel without asking each time. The final report, a reply in the claim's thread, is part of
+  the workflow either way; every other Slack message still needs approval. Say in the question what a no means:
+  Slack stays on, but every `/hga:issue` run stops for an approval before the claim, so an unattended run waits at
+  its first step. A yes suits someone who starts runs and leaves them; a no suits someone who wants to see the
+  claim before it is posted.
   Append it only on an explicit yes, and never edit other parts of the file.
 - **Triage labels** in repositories the user names: `ready-for-agent`, `ready-for-human`, `needs-info`, the
   status labels (`in-progress`, `in-review`, without a board), and the closing label (with `labels.closing`). `HGA triage-state` and `HGA status-set` also create
