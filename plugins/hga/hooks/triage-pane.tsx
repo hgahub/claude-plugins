@@ -261,6 +261,7 @@ async function loadIssues($: EngineInterface): Promise<void> {
     await update($, error, () => null)
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
+    if ((await read($, repo)) !== r) return // the old name's failure
     await update($, error, () => `HGA next: ${cut(message, 200)}`)
   }
 }
@@ -288,8 +289,9 @@ async function loadUsage($: EngineInterface): Promise<void> {
 
 // A repository from the remote follows the remote (#121): after a rename, or another origin, the runs name their state
 // files after the new name, so a pane keeping the old one counts none of them. A given repository stays; a remote that
-// is not GitHub (or none) changes nothing. Returns whether the repository changed.
-async function followRemote($: EngineInterface): Promise<boolean> {
+// is not GitHub (or none) changes nothing. Returns whether the repository changed. `save`: false while restoring, when
+// the `open` atom is not set yet (persisting then would save the pane as closed); restore saves it itself.
+async function followRemote($: EngineInterface, save = true): Promise<boolean> {
   if (!(await read($, active)) || (await read($, given))) return false
   const r = repoOf((await $.session.repo().catch(() => null))?.remote)
   const cur = await read($, repo)
@@ -300,6 +302,7 @@ async function followRemote($: EngineInterface): Promise<boolean> {
   await update($, issues, () => null)
   await update($, issuesAt, () => 0)
   // An open pane is opened again for its new title (as the issue pane does for a new issue); openPane persists.
+  if (!save) return true
   if (await read($, open)) await openPane($)
   else await persist($)
   return true
@@ -345,11 +348,13 @@ async function restore($: EngineInterface): Promise<void> {
     // A value saved before #121 has no `given`: from the remote, the usual case (triage runs in the main checkout).
     await update($, given, () => saved.given === true)
     await update($, active, () => true)
-    // Before the pane opens, so that it opens under the current name.
-    await followRemote($)
+    // Before the pane opens, so that it opens under the current name; activate's openPane saves the new name.
+    const moved = await followRemote($, false)
     await loadLimits($)
-    if (saved.open === false) await refresh($)
-    else await activate($)
+    if (saved.open === false) {
+      if (moved) await persist($)
+      await refresh($)
+    } else await activate($)
   } catch {
     // no store or session id: the dashboard stays off until the triage skill turns it on
   }

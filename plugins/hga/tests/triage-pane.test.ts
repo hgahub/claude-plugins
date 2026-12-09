@@ -615,6 +615,8 @@ for (const [name, saved] of [
     expect(drawn).toContain('"new-name · triage"')
     expect(drawn).toContain('new-name#7')
     expect(s.opened).toEqual(['🧭 new-name'])
+    // saved under the new name, still open: never as closed in between
+    expect(s.stored['triage:s0']).toEqual({ repo: 'acme/new-name', open: true, given: false })
   })
 }
 
