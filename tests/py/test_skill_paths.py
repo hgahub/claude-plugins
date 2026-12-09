@@ -66,7 +66,7 @@ def test_skill_text_is_host_neutral(skill):
     assert "request_user_input" in body and "ask in text" in body
     # Codex has no slash commands for skills: a `/hga:<name>` command given to the user has its Codex form.
     assert "`$hga:<name> …`" in body
-    assert "runs only under Claude\n  Code" in body
+    assert "runs only under Claude Code" in " ".join(body.split())
 
 
 @pytest.mark.parametrize("skill", ("issue", "dashboard"))

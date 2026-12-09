@@ -90,7 +90,7 @@ The same files run under Claude Code and Codex; nothing here is copied per host.
   gates need them.
 - **Bodies and comments** go through a scratchpad file and `--body-file` (a heredoc breaks on apostrophes).
 - **Helper script:** `HGA` = `python3 "${CLAUDE_PLUGIN_ROOT}/skills/issue/scripts/hga_issue.py"` — `config`, `repo-check`, `status`, `track`, `deps`, `block`, `triage-state`, `meta`, `next`,
-  `midnight`. Spell it out in every Bash call — a shell variable does not split in zsh.
+  `midnight`. Spell it out in every Bash or shell call — a shell variable does not split in zsh.
 - **Triage panel.** With the `mcp__hga__phase` tool, call it at **every branch change** (`branch` A–D, `issue`
   `owner/repo#n`, `step`: one short line), at **every verdict** of branch A (`verdicts`: `current` 2,
   `complete` 3, `feasible` 4, `problem` 5, `preceded` 6 — `yes` / `partly` / `no`), at the proposed or applied
@@ -198,7 +198,8 @@ validated, and the worktree is gone.
    (`/hga:triage launch <issue URL>`).
 
 **Done** when the body, the edges and the label are read back (after a split: for each part, and the parent's
-body), the note is validated, and (outside continuous mode) the user answered the launch question.
+body), the note is validated, and (outside continuous mode) the user answered the launch question, or, outside Claude Code, the one-line
+launch answer was given.
 
 ## C. Next issue
 

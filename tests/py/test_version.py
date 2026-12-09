@@ -21,11 +21,14 @@ MANIFEST_DIRS = (".claude-plugin", ".codex-plugin", ".agents")
 def versioned_manifests():
     """Every plugin or marketplace manifest in the repository that carries hga's version, found independently of
     scripts/version.py: a manifest a host reads but the release script does not reconcile would ship stale."""
+    # Tracked files only: a checkout can hold other worktrees (.claude/worktrees/) or a virtualenv with their own
+    # copies, which are not this repository's manifests.
+    tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", "*.json"], capture_output=True,
+                             check=True).stdout.decode("utf-8").split("\0")
     found = []
-    for path in sorted(ROOT.rglob("*.json")):
-        rel = path.relative_to(ROOT)
-        if "node_modules" in rel.parts or ".git" in rel.parts:
-            continue
+    for name in sorted(filter(None, tracked)):
+        rel = Path(name)
+        path = ROOT / rel
         if rel.name not in ("plugin.json", "marketplace.json"):
             continue
         if not (set(rel.parts[:-1]) & set(MANIFEST_DIRS) or rel.parent == Path("plugins/hga")):
