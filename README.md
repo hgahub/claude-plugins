@@ -1,6 +1,7 @@
 # hga-plugins
 
-Claude Code plugins by [hgahub](https://github.com/hgahub), in one plugin marketplace (`hga-plugins`).
+Claude Code plugins by [hgahub](https://github.com/hgahub), in one plugin marketplace (`hga-plugins`). The planning
+skills also run under Codex ([Codex](#codex)).
 
 > The panes are experimental: they use Claude Code's mod API, which is in early access and may change between
 > releases, and the plugin's [versioning](plugins/hga/README.md#versioning-and-stability) does not cover them. Checked
@@ -20,6 +21,21 @@ it later and offers the choices `quick` skipped. Update with `claude plugin upda
 Added the marketplace without `#stable`? [Move it once](docs/releases.md#what-an-update-installs).
 Installed it under the old name, `hgahub/claude-plugins`? It keeps updating: GitHub redirects the old slug
 ([repository rename](docs/releases.md#repository-rename)).
+
+### Codex
+
+The planning chain (`hga:init`, `hga:knowledge`, `hga:intent`, `hga:new-issue`, `hga:triage` A–C) installs into
+the Codex CLI from the same repository and branch:
+
+```
+codex plugin marketplace add hgahub/hga-plugins --ref stable
+codex plugin add hga@hga-plugins
+```
+
+Then ask Codex for the quick setup (`hga:init quick`). Claude Code only: `/hga:issue`, `/hga:dashboard`, the panes
+and the progress band, and triage's parallel launch (branch D); under Codex they answer in one line with the
+command to run in Claude Code. Details: [Install on Codex](plugins/hga/README.md#install-on-codex) and the
+[compatibility table](plugins/hga/README.md#compatibility).
 
 **[Watch the 1-minute demo](https://youtu.be/PjG8Qn52Rk0)** to see hga take a GitHub issue from triage through
 implementation, testing, and review.

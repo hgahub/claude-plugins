@@ -120,6 +120,10 @@ def test_installs_follow_stable():
         adds = [line for line in (ROOT / doc).read_text(encoding="utf-8").splitlines()
                 if line.startswith("claude plugin marketplace add ")]
         assert adds == ["claude plugin marketplace add hgahub/hga-plugins#stable"], doc
+        # Codex pins the branch with --ref: the documented Codex install follows the releases as well.
+        codex = [line for line in (ROOT / doc).read_text(encoding="utf-8").splitlines()
+                 if line.startswith("codex plugin marketplace add ")]
+        assert codex == ["codex plugin marketplace add hgahub/hga-plugins --ref stable"], doc
 
 
 def stable_step() -> str:
