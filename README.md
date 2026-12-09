@@ -32,10 +32,12 @@ codex plugin marketplace add hgahub/hga-plugins --ref stable
 codex plugin add hga@hga-plugins
 ```
 
-Then ask Codex for the quick setup (`hga:init quick`). Claude Code only: `/hga:issue`, `/hga:dashboard`, the panes
-and the progress band, and triage's parallel launch (branch D); under Codex they answer in one line with the
-command to run in Claude Code. Details: [Install on Codex](plugins/hga/README.md#install-on-codex) and the
-[compatibility table](plugins/hga/README.md#compatibility).
+Then ask Codex for the quick setup: "Use hga:init quick." Codex has no slash commands for skills: call one by name
+in plain text ("Use hga:init quick.") or pick it from the `$` skill list (`$hga:init`); `/hga:init` answers
+"Unrecognized command". Claude Code only: `/hga:issue`, `/hga:dashboard`, the panes and the progress band, and
+triage's parallel launch (branch D); under Codex they answer in one line with the command to run in Claude Code.
+Details: [Install on Codex](plugins/hga/README.md#install-on-codex) and the [compatibility
+table](plugins/hga/README.md#compatibility).
 
 **[Watch the 1-minute demo](https://youtu.be/PjG8Qn52Rk0)** to see hga take a GitHub issue from triage through
 implementation, testing, and review.

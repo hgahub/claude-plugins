@@ -34,8 +34,10 @@ codex plugin marketplace add hgahub/hga-plugins --ref stable
 codex plugin add hga@hga-plugins
 ```
 
-Then ask Codex for the quick setup (`hga:init quick`); from there `hga:intent`, `hga:new-issue` and `hga:triage`
-(assess, finalize, next) work as under Claude Code, sharing the same configuration and knowledge base.
+Then ask Codex for the quick setup: "Use hga:init quick." Codex has no slash commands for skills: call one by name
+in plain text ("Use hga:init quick.") or pick it from the `$` skill list (`$hga:init`); `/hga:init` answers
+"Unrecognized command". From there `hga:intent`, `hga:new-issue` and `hga:triage` (assess, finalize, next) work as
+under Claude Code, sharing the same configuration and knowledge base.
 
 ## 2. Pick a repository and file a small issue
 

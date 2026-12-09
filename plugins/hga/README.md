@@ -117,13 +117,14 @@ codex plugin marketplace add hgahub/hga-plugins --ref stable
 codex plugin add hga@hga-plugins
 ```
 
-Then ask Codex for the quick setup (`hga:init quick`). The skills are the same files as under Claude Code; their
-"Hosts" section maps what differs (script paths, the Windows interpreter, the question tool). The configuration and
-the knowledge base are the same too (`~/.claude/hga/config.json`, `~/.hga/knowledge`), so a machine with both
-hosts shares them. Update with `codex plugin marketplace upgrade hga-plugins`, then
-`codex plugin add hga@hga-plugins` again. Codex asks its own approval for each command the skills run unless its
-sandbox or approval settings allow it; decisions come as its question tool in Plan mode, otherwise as numbered
-options in text, and the skill waits for the answer.
+Then ask Codex for the quick setup: "Use hga:init quick." Codex has no slash commands for skills: call one by name
+in plain text ("Use hga:init quick.") or pick it from the `$` skill list (`$hga:init`); `/hga:init` answers
+"Unrecognized command". The skills are the same files as under Claude Code; their "Hosts" section maps what differs
+(script paths, the Windows interpreter, the question tool). The configuration and the knowledge base are the same
+too (`~/.claude/hga/config.json`, `~/.hga/knowledge`), so a machine with both hosts shares them. Update with `codex
+plugin marketplace upgrade hga-plugins`, then `codex plugin add hga@hga-plugins` again. Codex asks its own approval
+for each command the skills run unless its sandbox or approval settings allow it; decisions come as its question
+tool in Plan mode, otherwise as numbered options in text, and the skill waits for the answer.
 
 **Claude Code only:** `/hga:issue`, `/hga:dashboard`, the panes and the progress band, and `/hga:triage`'s
 parallel launch (branch D). Under Codex a request that reaches one gets a one-line answer with the command to run
