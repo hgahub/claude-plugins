@@ -1,6 +1,6 @@
 # Knowledge base
 
-This repository is a knowledge base for the [hga Claude Code plugin](https://github.com/hgahub/claude-plugins):
+This repository is a knowledge base for the [hga Claude Code plugin](https://github.com/hgahub/hga-plugins):
 `/hga:knowledge` reads and writes it, `/hga:issue` and `/hga:triage` read the app pages before they work and
 record what they learned afterwards. Start at [00-index.md](00-index.md).
 

@@ -1,5 +1,5 @@
 {
-  "name": "hga-claude-plugins",
+  "name": "hga-plugins",
   "private": true,
   "scripts": {
     "typecheck": "tsc -p plugins/hga",

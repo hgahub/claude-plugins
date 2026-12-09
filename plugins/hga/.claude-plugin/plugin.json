@@ -7,7 +7,7 @@
     "name": "Heizer Gábor",
     "email": "hga.posta@gmail.com"
   },
-  "homepage": "https://github.com/hgahub/claude-plugins",
-  "repository": "https://github.com/hgahub/claude-plugins",
+  "homepage": "https://github.com/hgahub/hga-plugins",
+  "repository": "https://github.com/hgahub/hga-plugins",
   "license": "MIT"
 }

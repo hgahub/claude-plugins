@@ -1,4 +1,4 @@
-# claude-plugins
+# hga-plugins
 
 Claude Code plugins by [hgahub](https://github.com/hgahub), in one plugin marketplace (`hga-plugins`).
 
@@ -9,7 +9,7 @@ Claude Code plugins by [hgahub](https://github.com/hgahub), in one plugin market
 ## Install
 
 ```
-claude plugin marketplace add hgahub/claude-plugins#stable
+claude plugin marketplace add hgahub/hga-plugins#stable
 claude plugin install hga@hga-plugins
 ```
 
@@ -18,11 +18,13 @@ defaults (status labels, GitHub comments, local review), after at most two quest
 it later and offers the choices `quick` skipped. Update with `claude plugin update hga@hga-plugins`, then
 `/reload-plugins` (or a new session): `#stable` follows the releases, so an update installs the latest release.
 Added the marketplace without `#stable`? [Move it once](docs/releases.md#what-an-update-installs).
+Installed it under the old name, `hgahub/claude-plugins`? It keeps updating: GitHub redirects the old slug
+([repository rename](docs/releases.md#repository-rename)).
 
 **[Watch the 1-minute demo](https://youtu.be/PjG8Qn52Rk0)** to see hga take a GitHub issue from triage through
 implementation, testing, and review.
 
-**[Follow the Quickstart](https://github.com/hgahub/claude-plugins/blob/stable/docs/quickstart.md)** to install hga
+**[Follow the Quickstart](https://github.com/hgahub/hga-plugins/blob/stable/docs/quickstart.md)** to install hga
 and run it on a small issue in your own repository.
 
 ## Plugins
