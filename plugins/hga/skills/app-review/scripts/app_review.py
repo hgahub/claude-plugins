@@ -7,7 +7,8 @@
 
 The report's structure is `../assets/report.schema.json` (experimental; versioned by its `schema` field). Every
 subcommand validates its input reports first; `validate` also checks the rules the schema cannot express:
-  schema               the record does not match the schema
+  schema               the record does not match the schema (or holds an impossible date, or an evidence
+                       range whose `end_line` is before its `line`)
   evidence-required    an `ok` or `failed` record without evidence
   reason-required      a `not_assessed` record without a reason
   fix-required         a `failed` record without a fix
@@ -28,13 +29,14 @@ dimension's level change. The two reports must name the same repository.
 `render` writes one self-contained HTML file (inline CSS and JS, nothing loaded from anywhere, every value
 HTML-escaped): the eleven dimensions with their levels, filters for dimension, status and evidence type,
 findings that open to show their evidence and fix, and a copy button for each failed finding's fix prompt. With
-`--previous` it also shows the comparison. Without `-o` the HTML goes to standard output. The interface text is
+`--previous` it also shows the comparison. `-o` creates the file's folder if needed; without `-o` the HTML goes to
+standard output. The interface text is
 English or Hungarian, after the report's `language` (other languages fall back to English); the findings' own
 text is the report's.
 
 Output: `--json` prints machine-readable JSON (keys in a fixed order). Python standard library only, no network.
-Exit code: 0 valid (and done), 1 a report is invalid (each error names the record and the rule), 2 wrong usage
-or an unreadable file.
+Exit code: 0 valid (and done), 1 a report is invalid (each error names the record and the rule), 2 wrong usage,
+an unreadable file or an unwritable output.
 """
 from __future__ import annotations
 
@@ -43,6 +45,7 @@ import html
 import json
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
@@ -105,6 +108,31 @@ JSON_TYPES = {
 }
 
 
+def _same(a: Any, b: Any) -> bool:
+    """JSON equality: unlike Python's, `true` is not `1`."""
+    return a == b and isinstance(a, bool) == isinstance(b, bool)
+
+
+def _shown(text: str) -> str:
+    """A value quoted in an error message, unless it looks like a credential."""
+    return "(a value that looks like a credential)" if any(rx.search(text) for _l, rx in SECRET_PATTERNS) else text
+
+
+WHEN_RE = re.compile(r"^([0-9]{4})-([0-9]{2})-([0-9]{2})(?:T([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?)?")
+
+
+def _impossible_date(text: str) -> bool:
+    """True for a well-formed but impossible date or time, e.g. 2026-13-45 or 25:00."""
+    m = WHEN_RE.match(text)
+    if not m:
+        return False  # the schema's pattern reports it
+    try:
+        datetime(*(int(g) if g else 0 for g in m.groups()))
+    except ValueError:
+        return True
+    return False
+
+
 def _type_ok(value: Any, name: str) -> bool:
     if name == "integer":
         return isinstance(value, int) and not isinstance(value, bool)
@@ -141,10 +169,10 @@ def schema_errors(value: Any, node: dict, root: dict, path: str) -> list[tuple[s
             if matches != 1:
                 out.append((path, f"must match exactly one of {len(branches)} alternatives (matches {matches})"))
         return out
-    if "const" in node and value != node["const"]:
+    if "const" in node and not _same(value, node["const"]):
         out.append((path, f"must be {json.dumps(node['const'])}"))
-    if "enum" in node and value not in node["enum"]:
-        out.append((path, f"must be one of {', '.join(map(str, node['enum']))}, not {json.dumps(value)}"))
+    if "enum" in node and not any(_same(value, e) for e in node["enum"]):
+        out.append((path, f"must be one of {', '.join(map(str, node['enum']))}, not {_shown(json.dumps(value))}"))
     if "type" in node and not _type_ok(value, node["type"]):
         out.append((path, f"must be of type {node['type']}"))
         return out
@@ -164,7 +192,7 @@ def schema_errors(value: Any, node: dict, root: dict, path: str) -> list[tuple[s
             if key in props:
                 out += schema_errors(sub, props[key], root, f"{path}.{key}" if path else key)
             elif node.get("additionalProperties", True) is False:
-                out.append((path, f"unknown key `{key}`"))
+                out.append((path, f"unknown key `{_shown(key)}`"))
     if isinstance(value, list):
         if len(value) < node.get("minItems", 0):
             out.append((path, f"needs at least {node['minItems']} item(s)"))
@@ -226,6 +254,16 @@ def validate(report: Any, schema: Optional[dict] = None) -> list[dict]:
                     add(p, "duplicate-check-id", f"`{cid}` is already used by checks[{seen[cid]}]")
                 else:
                     seen[cid] = i
+            for j, ev in enumerate(rec.get("evidence") if isinstance(rec.get("evidence"), list) else []):
+                if not isinstance(ev, dict):
+                    continue
+                line, end = ev.get("line"), ev.get("end_line")
+                if _type_ok(line, "integer") and _type_ok(end, "integer") and end < line:
+                    add(f"{p}.evidence[{j}]", "schema", f"`end_line` {end} is before `line` {line}")
+                if isinstance(ev.get("retrieved"), str) and _impossible_date(ev["retrieved"]):
+                    add(f"{p}.evidence[{j}].retrieved", "schema", "not a real date")
+    if isinstance(report, dict) and isinstance(report.get("date"), str) and _impossible_date(report["date"]):
+        add("date", "schema", "not a real date or time")
     for path, text in _strings(report, ""):
         for label, rx in SECRET_PATTERNS:
             if rx.search(text):
@@ -348,7 +386,7 @@ TEXT = {
         "title": "Alkalmazás-review", "repository": "Repó", "commit": "Commit", "date": "Dátum",
         "skill_version": "hga-verzió", "schema": "Riportformátum", "overview": "Dimenziók",
         "findings": "Ellenőrzések", "filter_dimension": "Dimenzió", "filter_status": "Állapot",
-        "filter_evidence": "Bizonyítéktípus", "all": "Mind", "shown": "{m}-ból {n} látszik",
+        "filter_evidence": "Bizonyítéktípus", "all": "Mind", "shown": "Látszik: {n} / {m}",
         "none": "Nincs a szűrőnek megfelelő ellenőrzés.",
         "summary": "Megállapítás", "evidence": "Bizonyíték", "reason": "Miért nem felmért", "fix": "Javítási javaslat",
         "fix_prompt": "Javítási prompt", "copy": "Javítási prompt másolása", "copied": "Másolva",
@@ -616,7 +654,14 @@ def main(argv: Optional[list[str]] = None) -> int:
                 prev = load_report(a.previous)
             page = render(load_report(a.report), prev)
             if a.output:
-                Path(a.output).write_text(page, encoding="utf-8", newline="\n")
+                out = Path(a.output)
+                try:
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    # open(), not Path.write_text: its `newline` needs Python 3.10, the floor is 3.9.
+                    with open(out, "w", encoding="utf-8", newline="\n") as fh:
+                        fh.write(page)
+                except OSError as e:
+                    raise UsageError(f"cannot write {a.output}: {e.strerror or e}") from None
                 print(f"wrote {a.output}")
             else:
                 sys.stdout.write(page)

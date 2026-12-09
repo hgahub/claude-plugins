@@ -86,6 +86,28 @@ def test_rule_schema_mismatch():
     assert ("checks[0] security.sample", "schema") in rules(r)
 
 
+def test_rule_schema_semantics():
+    """JSON equality (`true` is not `1`), real dates, and evidence ranges that run forward."""
+    assert ("header", "schema") in rules(report(rec(), schema=True))
+    assert ("header", "schema") in rules(report(rec(), date="2026-13-45"))
+    assert ("header", "schema") in rules(report(rec(), date="2026-12-09T25:00:00Z"))
+    assert ar.validate(report(rec(), date="2026-12-09T23:59:59.5+01:00")) == []
+    r = report(rec(evidence=[{"kind": "file", "path": "a.py", "line": 40, "end_line": 3}]))
+    assert rules(r) == [("checks[0] security.sample", "schema")]
+    r = report(rec(evidence_type="web", evidence=[{"kind": "url", "url": "https://example.org", "retrieved": "2026-02-30"}]))
+    assert rules(r) == [("checks[0] security.sample", "schema")]
+
+
+def test_errors_do_not_echo_credentials():
+    token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    r = report(rec(confidence=token))
+    errs = ar.validate(r)
+    assert {e["rule"] for e in errs} == {"schema", "credential"}
+    assert all(token not in e["message"] for e in errs)
+    r = report(dict(rec(), **{token: 1}))
+    assert all(token not in e["message"] for e in ar.validate(r))
+
+
 def test_rule_ok_or_failed_without_evidence():
     for status in ("ok", "failed"):
         assert rules(report(rec(status=status, evidence=[]))) == [("checks[0] security.sample", "evidence-required")]
@@ -346,6 +368,7 @@ def test_render_language():
     r["language"] = "hu"
     page = ar.render(r)
     assert 'lang="hu"' in page and "Bújtatott funkciók" in page and "Bizonyítéktípus" in page
+    assert "Látszik: {n} / {m}" in page
     r["language"] = "de"
     page = ar.render(r)
     assert 'lang="de"' in page and "Hidden functions" in page  # interface falls back to English
@@ -375,6 +398,17 @@ def test_render_comparison_and_determinism(tmp_path):
     assert run("render", str(cur), "--previous", str(old), "-o", str(out)).returncode == 0
     assert out.read_bytes() == first
     assert first.decode("utf-8") == page
+
+
+def test_render_output_folder(tmp_path):
+    src = tmp_path / "r.json"
+    src.write_text(json.dumps(example()), encoding="utf-8")
+    out = tmp_path / ".hga" / "app-review" / "report.html"  # the folder does not exist yet
+    assert run("render", str(src), "-o", str(out)).returncode == 0
+    page = out.read_bytes()
+    assert page.startswith(b"<!DOCTYPE html>\n") and b"\r\n" not in page
+    res = run("render", str(src), "-o", str(tmp_path))  # a folder, not a file
+    assert res.returncode == 2 and "cannot write" in res.stderr and "Traceback" not in res.stderr
 
 
 def test_cli_help_documents_the_subcommands():
