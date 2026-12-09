@@ -113,6 +113,11 @@ def test_errors_do_not_echo_credentials():
     assert {e["rule"] for e in errs} >= {"credential", "duplicate-check-id"}
     assert all(low not in json.dumps(e) for e in errs)
     assert all(low not in ar.format_error("r.json", e) for e in errs)
+    # A quoted password as an enum value (Codex round 2): JSON-escaping hid it from the mask.
+    for value in ['password="hunter22"', ["x", 'password="hunter22"']]:
+        errs = ar.validate(report(rec(confidence=value)))
+        assert "credential" in {e["rule"] for e in errs}
+        assert all("hunter22" not in json.dumps(e) for e in errs)
 
 
 def test_rule_ok_or_failed_without_evidence():

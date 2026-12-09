@@ -174,7 +174,8 @@ def schema_errors(value: Any, node: dict, root: dict, path: str) -> list[tuple[s
     if "const" in node and not _same(value, node["const"]):
         out.append((path, f"must be {json.dumps(node['const'])}"))
     if "enum" in node and not any(_same(value, e) for e in node["enum"]):
-        out.append((path, f"must be one of {', '.join(map(str, node['enum']))}, not {_shown(json.dumps(value))}"))
+        # The wrong value is not quoted: it may hold a secret that only its raw form would show (Codex, PR #122).
+        out.append((path, f"must be one of {', '.join(map(str, node['enum']))}"))
     if "type" in node and not _type_ok(value, node["type"]):
         out.append((path, f"must be of type {node['type']}"))
         return out
