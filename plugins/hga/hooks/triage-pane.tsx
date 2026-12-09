@@ -9,6 +9,8 @@ const PANE = 'hga-triage'
 const active = atom({ plugin: 'hga', key: 'active' } as const, false)
 const open = atom({ plugin: 'hga', key: 'open' } as const, false)
 const repo = atom({ plugin: 'hga', key: 'repo' } as const, null)
+// The repository was given with /triage-pane <owner/repo>: it stays. Otherwise it came from the remote and follows it.
+const given = atom({ plugin: 'hga', key: 'repoGiven' } as const, false)
 const issues = atom({ plugin: 'hga', key: 'issues' } as const, null)
 const issuesAt = atom({ plugin: 'hga', key: 'issuesAt' } as const, 0)
 const running = atom({ plugin: 'hga', key: 'running' } as const, [])
@@ -230,6 +232,7 @@ async function loadRunning($: EngineInterface): Promise<void> {
   const visible = [...latest.values()]
     .filter(f => t - f.updatedAt < (finished(f) ? DAY : 7 * DAY) && !isHidden(f, h2))
     .sort((a, b) => b.updatedAt - a.updatedAt)
+  if ((await read($, repo)) !== r) return // the repository followed the remote meanwhile
   await update($, running, () => visible)
 }
 
@@ -250,12 +253,15 @@ async function loadIssues($: EngineInterface): Promise<void> {
     const res = await helper($, ['next', r, '--json'], 120_000)
     if (res.exitCode !== 0) throw new Error(res.stderr.trim().split('\n').pop() || `exit code ${res.exitCode}`)
     const j = JSON.parse(res.stdout) as Issues
+    // The repository followed the remote while HGA next ran: this list is the old name's.
+    if ((await read($, repo)) !== r) return
     const t = await $.clock.now()
     await update($, issues, () => j)
     await update($, issuesAt, () => t)
     await update($, error, () => null)
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
+    if ((await read($, repo)) !== r) return // the old name's failure
     await update($, error, () => `HGA next: ${cut(message, 200)}`)
   }
 }
@@ -281,16 +287,42 @@ async function loadUsage($: EngineInterface): Promise<void> {
   await update($, usage, () => (limit === undefined ? null : Math.round(limit.percentUsed)))
 }
 
+// A repository from the remote follows the remote (#121): after a rename, or another origin, the runs name their state
+// files after the new name, so a pane keeping the old one counts none of them. A given repository stays; a remote that
+// is not GitHub (or none) changes nothing. Returns whether the repository changed. `save`: false while restoring, when
+// the `open` atom is not set yet (persisting then would save the pane as closed); restore saves it itself.
+async function followRemote($: EngineInterface, save = true): Promise<boolean> {
+  if (!(await read($, active)) || (await read($, given))) return false
+  const r = repoOf((await $.session.repo().catch(() => null))?.remote)
+  const cur = await read($, repo)
+  // GitHub names are case-insensitive: another spelling of the same name is no change.
+  if (r === null || r.toLowerCase() === cur?.toLowerCase()) return false
+  await update($, repo, () => r)
+  await update($, running, () => [])
+  await update($, issues, () => null)
+  await update($, issuesAt, () => 0)
+  // An open pane is opened again for its new title (as the issue pane does for a new issue); openPane persists.
+  if (!save) return true
+  if (await read($, open)) await openPane($)
+  else await persist($)
+  return true
+}
+
 async function refresh($: EngineInterface): Promise<void> {
+  await followRemote($)
   await loadRunning($)
   await loadUsage($).catch(() => undefined)
   await loadIssues($)
 }
 
 // A launched session's state file appears within seconds: reading the local files is cheap, so the running section
-// polls often; the rest (usage, the issue groups) stays on the minute / 5-minute cadence.
+// polls often; the rest (usage, the issue groups) stays on the minute / 5-minute cadence — except after the
+// repository followed the remote, when the issue list is asked again under the new name at once.
 async function everyTenSeconds($: EngineInterface): Promise<void> {
-  if (await read($, active)) await loadRunning($)
+  if (!(await read($, active))) return
+  const moved = await followRemote($)
+  await loadRunning($)
+  if (moved) await loadIssues($)
 }
 
 async function everyMinute($: EngineInterface): Promise<void> {
@@ -303,20 +335,26 @@ async function everyMinute($: EngineInterface): Promise<void> {
 // and back): the dashboard's on/off state and repository are kept per session in $.store and restored at start.
 async function persist($: EngineInterface): Promise<void> {
   if (!(await read($, active))) return
-  const value = { repo: await read($, repo), open: await read($, open) }
+  const value = { repo: await read($, repo), open: await read($, open), given: await read($, given) }
   await $.store.set(`triage:${await $.session.id()}`, value).catch(() => undefined)
 }
 
 async function restore($: EngineInterface): Promise<void> {
   try {
     if (await read($, active)) return
-    const saved = (await $.store.get(`triage:${await $.session.id()}`)) as { repo?: string | null; open?: boolean } | null | undefined
+    const saved = (await $.store.get(`triage:${await $.session.id()}`)) as { repo?: string | null; open?: boolean; given?: boolean } | null | undefined
     if (saved === undefined || saved === null || typeof saved !== 'object') return
     await update($, repo, () => saved.repo ?? null)
+    // A value saved before #121 has no `given`: from the remote, the usual case (triage runs in the main checkout).
+    await update($, given, () => saved.given === true)
     await update($, active, () => true)
+    // Before the pane opens, so that it opens under the current name; activate's openPane saves the new name.
+    const moved = await followRemote($, false)
     await loadLimits($)
-    if (saved.open === false) await refresh($)
-    else await activate($)
+    if (saved.open === false) {
+      if (moved) await persist($)
+      await refresh($)
+    } else await activate($)
   } catch {
     // no store or session id: the dashboard stays off until the triage skill turns it on
   }
@@ -342,14 +380,16 @@ async function toggle($: EngineInterface): Promise<boolean> {
 }
 
 // The repository comes from the session's git remote (triage runs in the repo's main checkout), or from /triage-pane <owner/repo>.
-async function activate($: EngineInterface, given?: string): Promise<void> {
-  if (given !== undefined || !(await read($, active))) {
-    const r = given ?? repoOf((await $.session.repo())?.remote)
-    if (given !== undefined) {
+// Only the remote's is followed later (followRemote).
+async function activate($: EngineInterface, explicit?: string): Promise<void> {
+  if (explicit !== undefined || !(await read($, active))) {
+    const r = explicit ?? repoOf((await $.session.repo())?.remote)
+    if (explicit !== undefined) {
       await update($, issues, () => null)
       await update($, issuesAt, () => 0)
     }
     await update($, repo, () => r)
+    await update($, given, () => explicit !== undefined)
     await update($, active, () => true)
     await loadLimits($)
   }
