@@ -90,6 +90,8 @@ declare module 'claude-code' {
       active: boolean
       open: boolean
       repo: string | null
+      // the repository was given with /triage-pane <owner/repo>; otherwise it came from the remote and follows it (#121)
+      repoGiven: boolean
       issues: Issues | null
       issuesAt: number
       running: Running[]
