@@ -4,7 +4,7 @@ Thanks for helping. Here is how to reach us, and what a change needs to come wit
 
 ## Open an issue, not a pull request
 
-Bug reports, ideas and questions go in an [issue](https://github.com/hgahub/claude-plugins/issues). I make the
+Bug reports, ideas and questions go in an [issue](https://github.com/hgahub/hga-plugins/issues). I make the
 changes ourselves, so please don't open a pull request unless an issue asked for one. A pull request that no issue
 asked for gets closed, however good the change is.
 

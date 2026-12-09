@@ -74,7 +74,7 @@ def test_installs_follow_stable():
     for doc in ("README.md", "plugins/hga/README.md", "docs/quickstart.md"):
         adds = [line for line in (ROOT / doc).read_text(encoding="utf-8").splitlines()
                 if line.startswith("claude plugin marketplace add ")]
-        assert adds == ["claude plugin marketplace add hgahub/claude-plugins#stable"], doc
+        assert adds == ["claude plugin marketplace add hgahub/hga-plugins#stable"], doc
 
 
 def stable_step() -> str:

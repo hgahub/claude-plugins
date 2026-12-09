@@ -53,7 +53,7 @@ move is created merely by merging the workflow or the version PR.
 
 ## What an update installs
 
-Users add the marketplace at the `stable` branch (`claude plugin marketplace add hgahub/claude-plugins#stable`),
+Users add the marketplace at the `stable` branch (`claude plugin marketplace add hgahub/hga-plugins#stable`),
 so `claude plugin update hga@hga-plugins` installs the latest release, never an unreleased commit. `main` is the
 development line. An update brings a new copy only when the plugin's `version` changes, which each release does.
 
@@ -63,12 +63,32 @@ base outside the plugin (`~/.claude/hga/`, the knowledge base folder), and both 
 
 ```sh
 claude plugin marketplace remove hga-plugins
-claude plugin marketplace add hgahub/claude-plugins#stable
+claude plugin marketplace add hgahub/hga-plugins#stable
 claude plugin install hga@hga-plugins
 ```
 
 A marketplace declared for a project (`--scope project`, in a committed `.claude/settings.json`) is moved with
 `--scope project` on all three commands, once, by one person, who commits the changed settings file.
+
+## Repository rename
+
+On 2026-12-09 the repository was renamed in place from `https://github.com/hgahub/claude-plugins` to
+`https://github.com/hgahub/hga-plugins`, so that its name matches the marketplace ID. The history, issues, pull
+requests and releases moved with it; the marketplace ID (`hga-plugins`), the plugin ID (`hga`), the skill names
+and the configuration's location did not change.
+
+An existing installation needs nothing: GitHub redirects the old slug, for HTTPS and SSH alike. Tried with Claude
+Code 2.1.336 on Windows 11: with the marketplace still recorded as `hgahub/claude-plugins#stable` and its clone's
+remote on the old URL, `claude plugin update hga@hga-plugins` refreshed the marketplace and ran without an error.
+New installations use `claude plugin marketplace add hgahub/hga-plugins#stable`. Moving an old installation to
+the new slug is optional; the commands are the ones above.
+
+The redirect lasts only while nothing else takes the old name. To recover:
+
+- Never create a repository named `hgahub/claude-plugins`: a repository under the old name ends the redirect, and
+  every installation added under it stops updating.
+- If the rename has to be undone, rename it back (`gh repo rename claude-plugins --repo hgahub/hga-plugins`) while
+  the old name is still free; GitHub then redirects the new name instead.
 
 ## Retry and corrections
 
