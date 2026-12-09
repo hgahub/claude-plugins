@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "hga app-review report",
+  "description": "One /hga:app-review report: a header and one record per check. Experimental in its first release: `schema` is the version, raised on any incompatible change. Keys and check IDs are English and stable; the texts (title, summary, reason, fix) are in the header's `language`. Rules beyond this structure, enforced by `app_review.py validate`: an `ok` or `failed` record has at least one evidence item; a `not_assessed` record has a `reason`; a `failed` record has a `fix`; `check_id` is unique; no string looks like a credential. There is no overall score.",
+  "type": "object",
+  "required": ["schema", "skill_version", "commit", "date", "repository", "language", "checks"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": 1, "description": "The report format's version."},
+    "skill_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$", "description": "The hga plugin version that wrote the report."},
+    "commit": {"type": "string", "pattern": "^[0-9a-f]{7,64}$", "description": "The reviewed commit's SHA."},
+    "date": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]+)?)?(Z|[+-][0-9]{2}:[0-9]{2}))?$", "description": "When the review ran: an ISO 8601 date or date-time."},
+    "repository": {"type": "string", "minLength": 1, "description": "The reviewed repository: owner/name, or the checkout's path."},
+    "language": {"type": "string", "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$", "description": "The report text's language, e.g. en or hu."},
+    "checks": {"type": "array", "items": {"$ref": "#/$defs/check"}}
+  },
+  "$defs": {
+    "check": {
+      "type": "object",
+      "required": ["dimension", "check_id", "title", "severity", "status", "evidence_type", "evidence", "confidence"],
+      "additionalProperties": false,
+      "properties": {
+        "dimension": {"enum": ["architecture", "security", "functionality", "hidden_functions", "competitors", "performance", "reliability", "privacy", "support", "hidden_costs", "exit"]},
+        "check_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)*$", "description": "Stable identifier, e.g. security.secrets_in_code; the comparison matches records by it."},
+        "title": {"type": "string", "minLength": 1, "description": "What the check asks, in one line."},
+        "summary": {"type": "string", "description": "What was found."},
+        "severity": {"enum": ["critical", "high", "medium", "low", "info"], "description": "The weight of a failure; `critical` is the highest."},
+        "status": {"enum": ["ok", "failed", "not_assessed", "informational"]},
+        "evidence_type": {"enum": ["code", "hosting_metadata", "run", "web"]},
+        "evidence": {"type": "array", "items": {"$ref": "#/$defs/evidence"}},
+        "confidence": {"enum": ["high", "medium", "low"]},
+        "tool": {"type": "string", "minLength": 1, "description": "The analyzer that produced the result, if any."},
+        "tool_version": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1, "description": "Why the check could not be assessed; required for not_assessed."},
+        "fix": {"type": "string", "minLength": 1, "description": "The suggested fix; required for failed."},
+        "fix_prompt": {"type": "string", "minLength": 1, "description": "A prompt to copy into an agent; without it the report builds one from the title, fix and evidence."}
+      }
+    },
+    "evidence": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "path", "line"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "file"},
+            "path": {"type": "string", "minLength": 1, "description": "Relative to the repository root."},
+            "line": {"type": "integer", "minimum": 1},
+            "end_line": {"type": "integer", "minimum": 1},
+            "excerpt": {"type": "string", "description": "The relevant lines, with any secret masked."}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "command", "exit_code", "duration_s"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "command"},
+            "command": {"type": "string", "minLength": 1},
+            "exit_code": {"type": "integer"},
+            "duration_s": {"type": "number", "minimum": 0},
+            "output": {"type": "string", "description": "A short excerpt of the output, e.g. the test counts."}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "url", "retrieved"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "url"},
+            "url": {"type": "string", "pattern": "^https?://[^\\s]+$"},
+            "retrieved": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+            "note": {"type": "string"}
+          }
+        }
+      ]
+    }
+  }
+}

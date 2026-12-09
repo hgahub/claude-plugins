@@ -1,0 +1,141 @@
+{
+  "schema": 1,
+  "skill_version": "1.3.0",
+  "commit": "4467c5fe5219dc843546e6b942877e902954244d",
+  "date": "2026-12-09T17:00:00+01:00",
+  "repository": "acme/notes-app",
+  "language": "en",
+  "checks": [
+    {
+      "dimension": "architecture",
+      "check_id": "architecture.layers_separated",
+      "title": "UI, domain logic and storage live in separate modules",
+      "summary": "The React components call the storage module only through src/domain.",
+      "severity": "medium",
+      "status": "ok",
+      "evidence_type": "code",
+      "evidence": [{"kind": "file", "path": "src/domain/index.ts", "line": 1, "end_line": 40}],
+      "confidence": "medium"
+    },
+    {
+      "dimension": "security",
+      "check_id": "security.secrets_in_code",
+      "title": "No credential is committed to the repository",
+      "summary": "An AWS access key is committed in the deployment config (value masked).",
+      "severity": "critical",
+      "status": "failed",
+      "evidence_type": "code",
+      "evidence": [{"kind": "file", "path": "deploy/config.yml", "line": 12, "excerpt": "aws_access_key_id: AKIA************MPLE"}],
+      "confidence": "high",
+      "tool": "gitleaks",
+      "tool_version": "8.21.2",
+      "fix": "Revoke the key, remove it from the history, and read it from the environment at deploy time."
+    },
+    {
+      "dimension": "security",
+      "check_id": "security.dependency_vulnerabilities",
+      "title": "No dependency has a known high or critical vulnerability",
+      "severity": "high",
+      "status": "not_assessed",
+      "evidence_type": "code",
+      "evidence": [],
+      "confidence": "high",
+      "reason": "OSV-Scanner is not installed (install: go install github.com/google/osv-scanner/cmd/osv-scanner@v2)."
+    },
+    {
+      "dimension": "functionality",
+      "check_id": "functionality.tests_pass",
+      "title": "The repository's own test suite passes",
+      "summary": "212 passed, 0 failed.",
+      "severity": "high",
+      "status": "ok",
+      "evidence_type": "run",
+      "evidence": [{"kind": "command", "command": "npm test", "exit_code": 0, "duration_s": 41.7, "output": "Tests: 212 passed, 212 total"}],
+      "confidence": "high"
+    },
+    {
+      "dimension": "hidden_functions",
+      "check_id": "hidden_functions.ad_sdk",
+      "title": "No advertising or tracking SDK among the dependencies",
+      "summary": "An analytics SDK is a runtime dependency and is initialized on start, without consent.",
+      "severity": "high",
+      "status": "failed",
+      "evidence_type": "code",
+      "evidence": [
+        {"kind": "file", "path": "package.json", "line": 23},
+        {"kind": "file", "path": "src/main.ts", "line": 8, "excerpt": "analytics.init({ autoTrack: true })"}
+      ],
+      "confidence": "high",
+      "fix": "Initialize the analytics SDK only after the user has opted in, and document it in the privacy notice."
+    },
+    {
+      "dimension": "competitors",
+      "check_id": "competitors.alternatives",
+      "title": "Comparable open-source alternatives",
+      "summary": "Two alternatives found (unranked).",
+      "severity": "info",
+      "status": "informational",
+      "evidence_type": "web",
+      "evidence": [
+        {"kind": "url", "url": "https://example.org/notes-alternative-one", "retrieved": "2026-12-09", "note": "Alternative one"},
+        {"kind": "url", "url": "https://example.org/notes-alternative-two", "retrieved": "2026-12-09", "note": "Alternative two"}
+      ],
+      "confidence": "medium"
+    },
+    {
+      "dimension": "performance",
+      "check_id": "performance.build_time",
+      "title": "The production build finishes",
+      "severity": "medium",
+      "status": "not_assessed",
+      "evidence_type": "run",
+      "evidence": [],
+      "confidence": "high",
+      "reason": "The user did not approve running the build command."
+    },
+    {
+      "dimension": "reliability",
+      "check_id": "reliability.error_handling",
+      "title": "Network errors are handled and shown to the user",
+      "summary": "The sync request has no catch: a failed request rejects unhandled.",
+      "severity": "medium",
+      "status": "failed",
+      "evidence_type": "code",
+      "evidence": [{"kind": "file", "path": "src/sync.ts", "line": 31}],
+      "confidence": "medium",
+      "fix": "Catch the sync request's failure, retry with backoff, and show the offline state."
+    },
+    {
+      "dimension": "privacy",
+      "check_id": "privacy.data_inventory",
+      "title": "Personal data collected by the app",
+      "summary": "E-mail address and device identifier (see the analytics finding).",
+      "severity": "info",
+      "status": "informational",
+      "evidence_type": "code",
+      "evidence": [{"kind": "file", "path": "src/account.ts", "line": 14}],
+      "confidence": "medium"
+    },
+    {
+      "dimension": "support",
+      "check_id": "support.recent_activity",
+      "title": "The repository had commits in the last 90 days",
+      "severity": "low",
+      "status": "ok",
+      "evidence_type": "hosting_metadata",
+      "evidence": [{"kind": "command", "command": "git log -1 --format=%cI", "exit_code": 0, "duration_s": 0.04, "output": "2026-12-08T10:12:44+01:00"}],
+      "confidence": "high"
+    },
+    {
+      "dimension": "hidden_costs",
+      "check_id": "hidden_costs.paid_services",
+      "title": "Paid third-party services the app depends on",
+      "severity": "medium",
+      "status": "not_assessed",
+      "evidence_type": "web",
+      "evidence": [],
+      "confidence": "low",
+      "reason": "No web search was available to check the services' pricing."
+    }
+  ]
+}
