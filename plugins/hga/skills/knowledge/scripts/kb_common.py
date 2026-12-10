@@ -34,7 +34,11 @@ def project_config_path(cwd: str | None = None) -> Path | None:
     env = os.environ.get("HGA_PROJECT_CONFIG")
     if env is not None:
         return Path(env).expanduser() if env.strip() else None
-    cwd = cwd or os.getcwd()
+    if cwd is None:
+        try:
+            cwd = os.getcwd()
+        except OSError:  # a removed folder: no project
+            return None
     tops = []
     top = _git(cwd, "rev-parse", "--show-toplevel")
     if top:
@@ -49,11 +53,20 @@ def project_config_path(cwd: str | None = None) -> Path | None:
     return None
 
 
-def _knowledge_dir(path: Path, relative_to: Path | None = None) -> str | None:
+def _knowledge_dir(path: Path, relative_to: Path | None = None, strict: bool = False) -> str | None:
+    """The file's `knowledge_dir`. strict (the project file): an unreadable or malformed file stops the script, as
+    `hga_issue.py config` does, instead of falling back to another knowledge base."""
     try:
-        kdir = json.loads(path.read_text(encoding="utf-8")).get("knowledge_dir")
-    except (OSError, ValueError, AttributeError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("not a JSON object")
+    except FileNotFoundError:
         return None
+    except (OSError, ValueError) as e:
+        if strict:
+            raise SystemExit(f"invalid JSON in {path}: {e}")
+        return None
+    kdir = data.get("knowledge_dir")
     if not isinstance(kdir, str) or not kdir.strip():
         return None
     if relative_to is None:
@@ -70,7 +83,8 @@ def default_root() -> str:
         return os.environ["HGA_KNOWLEDGE_DIR"]
     project = project_config_path()
     if project is not None:
-        kdir = _knowledge_dir(project, project.parent.parent if project.parent.name == ".hga" else project.parent)
+        kdir = _knowledge_dir(project, project.parent.parent if project.parent.name == ".hga" else project.parent,
+                              strict=True)
         if kdir:
             return kdir
     user = Path(os.environ.get("HGA_USER_CONFIG") or Path.home() / ".claude" / "hga" / "config.json").expanduser()

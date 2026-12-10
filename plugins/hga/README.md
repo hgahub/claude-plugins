@@ -237,8 +237,7 @@ credential-like content in the knowledge base before a commit.
 
 ## Configuration
 
-Three layers, merged in this order (`hga_issue.py config` prints the result; `config --repo <owner/repo>` a
-repository's view):
+Three layers (`hga_issue.py config` prints the merged result; `config --repo <owner/repo>` a repository's view):
 
 - **Team** — `hga.config.json` in the knowledge base, versioned and shared:
 
@@ -272,8 +271,10 @@ repository's view):
   user's Docs copy of the guide, if any), `dashboard_url` (the user's metrics dashboard, written by
   [`/hga:dashboard`](skills/dashboard/SKILL.md)), and any team field to override on this machine.
 - **Project** — `.hga/config.json` at the top of the git checkout you work in (from a worktree: the worktree's
-  own, else its main checkout's), with the machine file's keys. Its `knowledge_dir` wins over the machine's, so
-  one project can use another team's knowledge base — and with it that team's `hga.config.json`:
+  own, else its main checkout's). It sets only `knowledge_dir` (any other key is ignored, and `config` and
+  `doctor` say so: a repository's own file must not change the gate commands or the review). Its `knowledge_dir`
+  wins over the machine's, so one project can use another team's knowledge base — and with it that team's
+  `hga.config.json`:
 
   ```json
   { "schema": 1, "knowledge_dir": "../team-knowledge" }

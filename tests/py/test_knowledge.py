@@ -195,3 +195,20 @@ def test_broken_metrics_records_are_errors(tmp_path):
     assert "metrics/acme/web-app/2-a.json:1: a metrics record needs an integer `schema`" in text
     assert "metrics/acme/web-app/3-a.json:2: looks like a secret (GitHub token)" in text
     assert len(errors) == 3 and warnings == []
+
+
+def test_default_root_stops_on_a_malformed_project_file(tmp_path, monkeypatch):
+    import kb_common
+    import pytest
+    monkeypatch.delenv("HGA_KNOWLEDGE_DIR", raising=False)
+    monkeypatch.setenv("HGA_USER_CONFIG", str(tmp_path / "user.json"))
+    (tmp_path / "user.json").write_text('{"knowledge_dir": "/srv/kb"}', encoding="utf-8")
+    bad = tmp_path / "p" / ".hga" / "config.json"
+    bad.parent.mkdir(parents=True)
+    bad.write_text('{"knowledge_dir": "../team-kb",}', encoding="utf-8")
+    monkeypatch.setenv("HGA_PROJECT_CONFIG", str(bad))
+    with pytest.raises(SystemExit, match="invalid JSON"):
+        kb_common.default_root()
+    bad.write_text('["not", "an", "object"]', encoding="utf-8")
+    with pytest.raises(SystemExit, match="invalid JSON"):
+        kb_common.default_root()

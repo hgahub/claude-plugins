@@ -5,9 +5,9 @@ Subcommands (GitHub calls go through the `gh` CLI; standard library only):
 
   config [--repo <owner/repo>]
       The merged configuration as JSON: defaults < team (`<knowledge_dir>/hga.config.json`) < user
-      (`~/.claude/hga/config.json`) < project (`.hga/config.json` at the top of the current git checkout, or of
-      its main checkout from a worktree). The knowledge base is $HGA_KNOWLEDGE_DIR, else the project's
-      `knowledge_dir` (relative to the project folder), else the user's. Skills and panels read their settings from here. Shape problems go to
+      (`~/.claude/hga/config.json`). The knowledge base is $HGA_KNOWLEDGE_DIR, else the project's `knowledge_dir`
+      (`.hga/config.json` at the top of the current git checkout, or of its main checkout from a worktree;
+      relative to the project folder; it sets nothing else), else the user's. Skills and panels read their settings from here. Shape problems go to
       stderr as warnings (doctor counts them as missing items). With --repo, the repository's view: its
       `repos.<owner/repo>` entry's `github` and `labels` merged over the rest, and its `gate` list (the
       required gate commands), as every command that names a repository reads them.
@@ -236,7 +236,11 @@ def project_config_path(cwd: str | None = None) -> Path | None:
     env = os.environ.get("HGA_PROJECT_CONFIG")
     if env is not None:
         return Path(env).expanduser() if env.strip() else None
-    cwd = cwd or os.getcwd()
+    if cwd is None:
+        try:
+            cwd = os.getcwd()
+        except OSError:  # the shell stands in a removed folder (a worktree after cleanup): no project
+            return None
     tops = []
     top = git(cwd, "rev-parse", "--show-toplevel")
     if top:
@@ -249,6 +253,15 @@ def project_config_path(cwd: str | None = None) -> Path | None:
         if t.resolve() != home and (t / ".hga" / "config.json").is_file():
             return t / ".hga" / "config.json"
     return None
+
+
+# The project layer may name only its knowledge base: a repository could ship a `.hga/config.json`, and its other
+# keys (gate commands, risk patterns, the review provider) must not reach the agent from repository content.
+PROJECT_KEYS = ("schema", "knowledge_dir")
+
+
+def project_ignored_keys(data: dict) -> list[str]:
+    return sorted(k for k in data if k not in PROJECT_KEYS)
 
 
 def project_dir(path: Path) -> Path:
@@ -289,9 +302,9 @@ def _merge(base: dict, over: dict) -> dict:
 
 
 def load_config() -> dict:
-    """defaults < team (`<knowledge_dir>/hga.config.json`) < machine (~/.claude/hga/config.json) < project
-    (`<checkout>/.hga/config.json`). The knowledge base: $HGA_KNOWLEDGE_DIR, else the project's `knowledge_dir`, else
-    the machine's, else ~/.hga/knowledge — so one project can use another team's knowledge base than the machine's."""
+    """defaults < team (`<knowledge_dir>/hga.config.json`) < machine (~/.claude/hga/config.json). The knowledge base:
+    $HGA_KNOWLEDGE_DIR, else the project's `knowledge_dir` (`<checkout>/.hga/config.json`, which sets nothing else),
+    else the machine's, else ~/.hga/knowledge — so one project can use another team's knowledge base."""
     user_path = user_config_path()
     user = _read_json(user_path)
     project_path = project_config_path()
@@ -303,7 +316,6 @@ def load_config() -> dict:
     team = _read_json(team_path)
     cfg = _merge(DEFAULTS, team)
     cfg = _merge(cfg, {k: v for k, v in user.items() if k != "knowledge_dir"})
-    cfg = _merge(cfg, {k: v for k, v in project.items() if k != "knowledge_dir"})
     cfg["knowledge_dir"] = str(kdir_path)
     cfg["sources"] = {
         "team": str(team_path) if team_path.exists() else None,
@@ -613,8 +625,22 @@ def project_items(issue: dict, project: str | None) -> list[dict]:
     return items.get("nodes") or []
 
 
+def rest_issue_row(repo: str, num: int) -> dict:
+    """The REST issue; "no such issue" for a missing number and for a pull request (REST lists both as issues,
+    GraphQL's issue(number) only issues)."""
+    try:
+        x = rest(f"repos/{repo}/issues/{num}") or {}
+    except RuntimeError as e:
+        if re.search(r"\b404\b|Not Found", str(e)):
+            raise SystemExit(f"no such issue: {repo}#{num}")
+        raise
+    if x.get("pull_request"):
+        raise SystemExit(f"no such issue: {repo}#{num} is a pull request")
+    return x
+
+
 def rest_issue(repo: str, num: int) -> dict:
-    return gql_issue(rest(f"repos/{repo}/issues/{num}") or {})
+    return gql_issue(rest_issue_row(repo, num))
 
 
 def repo_label_names(repo: str) -> set[str]:
@@ -748,8 +774,12 @@ def cmd_doctor(a) -> int:
          str(user_config_path()) if set_up else "not set up yet — run /hga:init")
     project_path = c["sources"].get("project")
     if project_path:
+        pdata = _read_json(Path(project_path))
         line(True, "project configuration", project_path + (" · its knowledge_dir wins over the machine's"
-                                                            if "knowledge_dir" in _read_json(Path(project_path)) else ""))
+                                                            if "knowledge_dir" in pdata else ""))
+        ignored = project_ignored_keys(pdata)
+        if ignored:
+            line(None, "project configuration", f"ignored: {', '.join(ignored)} — it sets only knowledge_dir")
     layers = [("team configuration", kdir / "hga.config.json"), ("user configuration", user_config_path())]
     if project_path:
         layers.append(("project configuration", Path(project_path)))
@@ -856,7 +886,10 @@ def github_repo(url: str) -> str | None:
 
 
 def git(path: str, *args: str) -> str | None:
-    res = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, encoding="utf-8")
+    try:
+        res = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, encoding="utf-8")
+    except OSError:  # no git on PATH: doctor reports it; the configuration loads without a project layer
+        return None
     return res.stdout.strip() if res.returncode == 0 else None
 
 
@@ -1779,13 +1812,17 @@ def drop_triage_labels(repo: str, num: int, status: str) -> None:
 def cmd_status_set(a) -> int:
     status = canonical_status(a.status)
     project = project_name(a)
+    item = None
+    if project:
+        # before any change: a board that cannot be read (GraphQL refused) or an issue not on it stops here, so
+        # the triage label stays with an issue whose work could not start
+        item = board_item(issue_items(a.repo, a.num), project)
+        if item is None:
+            print(f"the issue is not on the \"{project}\" board — add it first (track)", file=sys.stderr)
+            return 4
     drop_triage_labels(a.repo, a.num, status)
     if not project:
         return set_label_status(a.repo, a.num, status)
-    item = board_item(issue_items(a.repo, a.num), project)
-    if item is None:
-        print(f"the issue is not on the \"{project}\" board — add it first (track)", file=sys.stderr)
-        return 4
     field = gql(FIELD_Q, pid=item["project"]["id"], field=status_field())["node"]["field"]
     if not field:
         print(f"no single-select \"{status_field()}\" field on \"{project}\"", file=sys.stderr)
@@ -2607,7 +2644,7 @@ def issue_meta(repo: str, num: int) -> dict:
     def by_rest() -> tuple[dict, dict | None]:
         # REST gives the type and the owner's kind; the issue fields are GraphQL only (issueFieldValues None: n/a)
         kind = ((rest(f"repos/{repo}") or {}).get("owner") or {}).get("type")
-        x = rest(f"repos/{repo}/issues/{num}") or {}
+        x = rest_issue_row(repo, num)
         issue = gql_issue(x)
         issue["issueType"] = {"name": x["type"]["name"]} if isinstance(x.get("type"), dict) else None
         issue["issueFieldValues"] = None
@@ -2674,9 +2711,17 @@ def cmd_meta(a) -> int:
         print(f"{why} — {', '.join(unset)} not set", file=sys.stderr)
         for k in na:
             setattr(a, k, None)
+    if issue.get("rest") and project:
+        # before any change: the read-back needs the board, which REST cannot read
+        raise RuntimeError(BOARD_NEEDS_GRAPHQL.format(project=project))
     if a.type and issue.get("rest"):
-        # REST sets an issue type by its name; GitHub refuses one the organization does not have
-        done = json.loads(gh("api", "-X", "PATCH", f"repos/{a.repo}/issues/{a.num}", "-f", f"type={a.type}") or "{}")
+        # REST sets an issue type by its name; GitHub refuses one the organization does not have (the list of the
+        # organization's types is not readable where GraphQL is refused)
+        try:
+            done = json.loads(gh("api", "-X", "PATCH", f"repos/{a.repo}/issues/{a.num}", "-f", f"type={a.type}") or "{}")
+        except RuntimeError as e:
+            print(f"could not set type {a.type}: {e} — use one of {owner}'s issue types", file=sys.stderr)
+            return 4
         want["type"] = (done.get("type") or {}).get("name") or a.type
         a.type = None
     if a.type or a.priority or a.effort:
@@ -2734,7 +2779,7 @@ def cmd_meta(a) -> int:
            "--field-id", field["id"], "--iteration-id", it["id"])
         want["iteration"] = it["title"]
     got = meta_line(a.repo, a.num, issue_meta(a.repo, a.num), project)
-    wrong = [k for k, v in want.items() if got.get(k) != v]
+    wrong = [k for k, v in want.items() if (got.get(k) or "").lower() != v.lower()]
     if wrong:
         print(f"did not take effect: {', '.join(wrong)}", file=sys.stderr)
         return 4
@@ -2747,7 +2792,8 @@ def cmd_meta(a) -> int:
 # run as an issue comment. Copilot and Greptile submit a PR review per run, tied to the reviewed commit.
 PROVIDERS = {
     "codex": {"login": re.compile(r"codex", re.I), "request": ("comment", "@codex review")},
-    "copilot": {"login": re.compile(r"copilot", re.I), "request": ("reviewer", "@copilot")},
+    "copilot": {"login": re.compile(r"copilot", re.I), "request": ("reviewer", "@copilot"),
+                "rest_reviewer": "copilot-pull-request-reviewer[bot]"},
     "greptile": {"login": re.compile(r"greptile", re.I), "request": ("comment", "@greptileai")},
 }
 
@@ -2800,7 +2846,17 @@ def cmd_review_request(a) -> int:
         via_rest(lambda: gh("pr", "comment", str(a.pr), "--repo", a.repo, "--body", value),
                  lambda: gh("api", "-X", "POST", f"repos/{a.repo}/issues/{a.pr}/comments", "-f", f"body={value}"))
     else:
-        gh("pr", "edit", str(a.pr), "--repo", a.repo, "--add-reviewer", value)
+        def by_rest() -> None:
+            # REST names the review bot by its account; the answer's requested_reviewers proves the request
+            bot = PROVIDERS[provider]["rest_reviewer"]
+            done = json.loads(gh("api", "-X", "POST", f"repos/{a.repo}/pulls/{a.pr}/requested_reviewers",
+                                 "-f", f"reviewers[]={bot}") or "{}")
+            if not any(PROVIDERS[provider]["login"].search(u.get("login") or "")
+                       for u in done.get("requested_reviewers") or []):
+                raise RuntimeError(f"GitHub did not add {bot} as a reviewer of {a.repo}#{a.pr} — request the "
+                                   f"{provider} review in the PR's page")
+
+        via_rest(lambda: gh("pr", "edit", str(a.pr), "--repo", a.repo, "--add-reviewer", value), by_rest)
     print(f"review requested from {provider} on {a.repo}#{a.pr} ({value})")
     return 0
 
@@ -3315,6 +3371,11 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(cfg(), ensure_ascii=False, indent=2))
             for problem in config_problems(load_config()):  # the files' problems, named where they are
                 print(f"warning: configuration: {problem}", file=sys.stderr)
+            src = cfg()["sources"].get("project")
+            ignored = project_ignored_keys(_read_json(Path(src))) if src else []
+            if ignored:
+                print(f"warning: {src}: ignored {', '.join(ignored)} — a project configuration sets only knowledge_dir",
+                      file=sys.stderr)
             return 0
         if a.cmd == "midnight":
             now = datetime.now(local_tz())
