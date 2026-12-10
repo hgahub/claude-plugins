@@ -283,17 +283,28 @@ def test_commands_list_tests_builds_and_benchmarks_never_the_app(tmp_path, giten
 
 
 @pytest.mark.parametrize("command", ["npm start", "npm run dev", "yarn dev", "docker compose up",
-                                     "python manage.py runserver", "uvicorn app:app", "pnpm run preview"])
+                                     "python manage.py runserver", "uvicorn app:app", "pnpm run preview",
+                                     "python3 -m http.server", "make serve", "mkdocs serve"])
 def test_run_refuses_to_start_the_app(tmp_path, gitenv, command):
     repo = make_repo(tmp_path / "r", APP)
-    p = cli("run", repo, "--", command)
+    p = cli("run", repo, "--other", "--", command)
     assert p.returncode == 2 and "never starts the app" in p.stderr
+
+
+def test_run_takes_only_listed_commands_unless_the_user_named_one(tmp_path, gitenv):
+    # Found in the live trial: `python3 src/app.py` starts a server that no pattern can recognise, so `run` accepts
+    # only what `commands` listed (and the user approved); a command the user named needs --other.
+    repo = make_repo(tmp_path / "r", APP)
+    p = cli("run", repo, "--timeout", "5", "--", "python3 src/app.py")
+    assert p.returncode == 2 and "not one of the repository's listed commands" in p.stderr
+    p = cli("run", repo, "--timeout", "30", "--", "npm test")  # listed: runs (npm may be absent: any exit code)
+    assert p.returncode == 0 and json.loads(p.stdout)["command"] == "npm test"
 
 
 def test_run_records_exit_code_duration_and_masked_output(tmp_path, gitenv):
     repo = make_repo(tmp_path / "r", APP)
     code = f"import sys; print('3 passed'); print('{FAKE_TOKEN}'); sys.exit(1)"
-    p = cli("run", repo, "--", sys.executable, "-c", code)
+    p = cli("run", repo, "--timeout", "60", "--other", "--", sys.executable, "-c", code)
     assert p.returncode == 0, p.stderr
     ev = json.loads(p.stdout)
     assert ev["kind"] == "command" and ev["exit_code"] == 1 and ev["duration_s"] >= 0

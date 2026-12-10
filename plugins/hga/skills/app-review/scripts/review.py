@@ -3,7 +3,7 @@
     python3 review.py catalog  [--json]
     python3 review.py tools    [--json]
     python3 review.py commands <repo> [--json]
-    python3 review.py run      <repo> [--timeout S] -- <command…>
+    python3 review.py run      <repo> [--timeout S] [--other] -- <command…>
     python3 review.py scan     <repo> -o <scan.json> [--language en] [--no-tools]
     python3 review.py assemble <scan.json> [--agent <agent.json>] [--language en] -o <report.json>
     python3 review.py publish  <report.json> --repo <repo> [--no-previous]
@@ -17,7 +17,8 @@ It installs and downloads nothing.
 `commands` lists the repository's own test, build and benchmark commands from its manifests. It runs nothing.
 
 `run` runs one command the user approved, in the repository, and prints its evidence item (exit code, duration and
-the output's tail, secrets masked) as JSON. It refuses a command that starts the application (`npm start`, a dev
+the output's tail, secrets masked) as JSON. It runs only a command `commands` lists, unless `--other` says the user
+named it themself; and it always refuses a command that starts the application (`npm start`, a dev server, an HTTP
 server, `docker compose up`, …): the review never starts the app.
 
 `scan` decides the catalog's `script` checks from the tracked files and git history, and its `tool` checks with the
@@ -849,7 +850,9 @@ START_APP = re.compile(
     r"(?:^|[\s;&|])(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?(?:start|dev|serve|preview|watch)\b"
     r"|\bdocker(?:-compose|\s+compose)\s+(?:up|run|start)\b|\bdocker\s+run\b|\bmanage\.py\s+runserver\b"
     r"|\bflask\s+run\b|\b(?:uvicorn|gunicorn|hypercorn|nodemon|pm2)\b|\b(?:next|nuxt|vite|astro|remix)\s+(?:dev|start|preview)\b"
-    r"|\brails\s+s(?:erver)?\b|\bdotnet\s+run\b|\bcargo\s+run\b|\bgo\s+run\b|\bphp\s+-S\b|\bstreamlit\s+run\b", re.I)
+    r"|\brails\s+s(?:erver)?\b|\bdotnet\s+run\b|\bcargo\s+run\b|\bgo\s+run\b|\bphp\s+-S\b|\bstreamlit\s+run\b"
+    r"|\bhttp\.server\b|\bSimpleHTTPServer\b|\bhttp-server\b|(?:^|[\s;&|])(?:make\s+)?(?:serve|server|start|run|dev|up)\s*$"
+    r"|\b(?:mkdocs|jekyll|hugo|eleventy|gatsby|ng|expo|flutter)\s+(?:serve|server|start|develop|run)\b", re.I)
 
 
 def package_manager(files: set) -> str:
@@ -915,7 +918,7 @@ def list_commands(repo: Path) -> list[dict]:
     return out
 
 
-def run_command(repo: Path, words: list[str], timeout: int) -> dict:
+def run_command(repo: Path, words: list[str], timeout: int, other: bool = False) -> dict:
     if len(words) == 1:
         command = words[0]
     elif os.name == "nt":
@@ -924,6 +927,10 @@ def run_command(repo: Path, words: list[str], timeout: int) -> dict:
         command = " ".join(shlex.quote(w) for w in words)
     if START_APP.search(command):
         raise UsageError(f"refused: `{command}` would start the application; the review never starts the app")
+    listed = [c["command"] for c in list_commands(repo)]
+    if not other and command not in listed:
+        raise UsageError(f"refused: `{command}` is not one of the repository's listed commands "
+                         f"({', '.join(listed) or 'none'}); a command the user named themself needs --other")
     start = time.monotonic()
     try:
         p = subprocess.run(command, shell=True, cwd=str(repo), capture_output=True, text=True, encoding="utf-8",
@@ -1093,7 +1100,8 @@ def main(argv: Optional[list] = None) -> int:
     p = sub.add_parser("run")
     p.add_argument("repo")
     p.add_argument("--timeout", type=int, default=900)
-    p.add_argument("words", nargs=argparse.REMAINDER)
+    p.add_argument("--other", action="store_true", help="a command the user named themself, not one `commands` lists")
+    p.add_argument("words", nargs="*", help="the command, after --")
     p = sub.add_parser("scan")
     p.add_argument("repo")
     p.add_argument("-o", "--output", required=True)
@@ -1147,10 +1155,9 @@ def main(argv: Optional[list] = None) -> int:
                     print("no test, build or benchmark command found")
             return 0
         if a.cmd == "run":
-            words = a.words[1:] if a.words[:1] == ["--"] else a.words
-            if not words:
+            if not a.words:
                 raise UsageError("run: give the command after --")
-            print(json.dumps(run_command(repo_root(a.repo), words, a.timeout), ensure_ascii=False, indent=2))
+            print(json.dumps(run_command(repo_root(a.repo), a.words, a.timeout, a.other), ensure_ascii=False, indent=2))
             return 0
         if a.cmd == "scan":
             repo = repo_root(a.repo)

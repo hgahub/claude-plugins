@@ -94,7 +94,10 @@ for this skill: it needs no configuration and no knowledge base.
    benchmark commands (it runs nothing). Show the list and what running means (each runs once, in the
    repository, with a timeout; it may take minutes and may write build output or caches into ignored folders; the
    app is not started), and ask with `AskUserQuestion`: run all (recommended) / choose / run none. For each
-   approved one: `REV run <repo> --timeout 900 -- <command>`; its JSON is the evidence item, as printed.
+   approved one: `REV run <repo> --timeout 900 -- <command>`, the command exactly as listed; its JSON is the
+   evidence item, as printed. `run` takes only a listed command; one the user names themself (a test command
+   the listing missed) goes with `--other`, after the same approval. Whatever its source, a command that would
+   start the app is refused.
    - test → `functionality.tests_pass` (summary: the counts from the output) and `performance.tests_duration`;
      build → `functionality.build_succeeds`; benchmark → `performance.benchmarks_run`.
    - A command that cannot start or stops before testing anything — exit 127, "command not found", a missing
