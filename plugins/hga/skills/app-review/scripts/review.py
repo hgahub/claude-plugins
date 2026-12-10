@@ -290,15 +290,38 @@ def check_manifest(ctx: dict, c: dict) -> dict:
                   [ev_listing(f"{len(ctx['files'])} tracked files; source files, no manifest")])
 
 
+def declares_dependencies(repo: Path, manifest: str) -> bool:
+    """False only for a package.json or pyproject.toml that plainly declares no dependency (nothing to lock)."""
+    text = read_text(repo, manifest) or ""
+    if base(manifest) == "package.json":
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return True
+        return not isinstance(data, dict) or any(data.get(k) for k in (
+            "dependencies", "devDependencies", "optionalDependencies", "peerDependencies"))
+    if base(manifest) == "pyproject.toml":
+        if re.search(r"^\s*dependencies\s*=\s*\[\s*['\"]", text, re.M):
+            return True
+        poetry = re.search(r"^\[tool\.poetry\.(?:dev-)?dependencies\]\s*\n(.*?)(?=^\[|\Z)", text, re.M | re.S)
+        if poetry and any(ln.split("=")[0].strip() not in ("", "python") for ln in poetry.group(1).splitlines()
+                          if "=" in ln and not ln.lstrip().startswith("#")):
+            return True
+        return bool(re.search(r"^\[(?:project\.optional-dependencies|dependency-groups)\]", text, re.M))
+    if base(manifest) == "go.mod":
+        return "require" in text
+    return True
+
+
 def check_lockfile(ctx: dict, c: dict) -> dict:
     files = set(ctx["files"])
-    relevant = [f for f in ctx["files"] if base(f) in LOCKFILES and not vendored(f)]
+    relevant = [f for f in ctx["files"] if base(f) in LOCKFILES and not vendored(f)
+                and declares_dependencies(ctx["repo"], f)]
     if not relevant:
-        return record(c, "not_assessed", reason="No tracked manifest of an ecosystem with a lockfile.")
+        return record(c, "not_assessed", reason="No tracked manifest that declares dependencies in an ecosystem with "
+                      "a lockfile: there is nothing to lock.")
     missing = []
     for m in relevant:
-        if base(m) == "go.mod" and "require" not in (read_text(ctx["repo"], m) or ""):
-            continue  # a module without dependencies has no go.sum
         d, found = parent(m), False
         while True:
             if any((f"{d}/{n}" if d else n) in files for n in LOCKFILES[base(m)]):
@@ -1058,7 +1081,8 @@ def publish(report_path: str, repo: Path, use_previous: bool = True) -> dict:
     if prev:
         cmp = engine.compare(prev[1], report)
         result["previous"] = {"file": prev[0].relative_to(repo).as_posix(),
-                              **{k: len(cmp[k]) for k in ("new", "fixed", "unchanged", "other_changes")}}
+                              **{k: len(cmp[k]) for k in ("new", "fixed", "unchanged", "other_changes")},
+                              **{f"{k}_ids": [it["check_id"] for it in cmp[k]] for k in ("new", "fixed", "other_changes")}}
     return result
 
 
@@ -1202,6 +1226,9 @@ def main(argv: Optional[list] = None) -> int:
                 pv = res["previous"]
                 print(f"compared with {pv['file']}: new {pv['new']}, fixed {pv['fixed']}, unchanged {pv['unchanged']}, "
                       f"other changes {pv['other_changes']}")
+                for k in ("new", "fixed", "other_changes"):
+                    if pv[f"{k}_ids"]:
+                        print(f"  {k.replace('_', ' ')}: {', '.join(pv[f'{k}_ids'])}")
             else:
                 print("no earlier report of this repository: no comparison")
             return 0

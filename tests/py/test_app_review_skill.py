@@ -183,6 +183,20 @@ def test_scan_finds_tracking_sdk_and_sensitive_files(tmp_path, gitenv):
     assert pd["status"] == "failed" and "company.io" not in json.dumps(pd)
 
 
+@pytest.mark.parametrize("manifest, text, status", [
+    ("pyproject.toml", '[project]\nname = "x"\nrequires-python = ">=3.9"\n', "not_assessed"),
+    ("pyproject.toml", '[project]\nname = "x"\ndependencies = ["requests>=2"]\n', "failed"),
+    ("pyproject.toml", '[tool.poetry.dependencies]\npython = "^3.11"\n', "not_assessed"),
+    ("pyproject.toml", '[tool.poetry.dependencies]\npython = "^3.11"\nflask = "^3"\n', "failed"),
+    ("package.json", '{"name": "x", "scripts": {"test": "node --test"}}', "not_assessed"),
+    ("package.json", '{"name": "x", "dependencies": {"express": "^4"}}', "failed"),
+])
+def test_lockfile_is_required_only_where_dependencies_are_declared(tmp_path, gitenv, manifest, text, status):
+    # Found in a repeat run: a pyproject.toml without dependencies was asked for a lockfile.
+    repo = make_repo(tmp_path / "r", {manifest: text, "src/a.py": "x = 1\n"})
+    assert by_id(rv.scan(repo, "en", False))["architecture.lockfile"]["status"] == status
+
+
 # --- assembling ---------------------------------------------------------------------------------------------
 
 def test_assemble_takes_titles_from_the_catalog_and_fills_the_rest(tmp_path, gitenv):
@@ -235,7 +249,7 @@ def test_rerun_compares_with_the_previous_report(tmp_path, gitenv):
     subprocess.run(["git", "-C", str(repo), "add", ".github"], check=True)
     subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "ci"], check=True)
     _d, _r, second = scan_assemble_publish(repo, tmp_path)
-    assert second["previous"]["file"] == first["json"] and second["previous"]["fixed"] >= 1
+    assert second["previous"]["file"] == first["json"] and "reliability.ci_configured" in second["previous"]["fixed_ids"]
     html = (repo / second["html"]).read_text(encoding="utf-8")
     assert "Changes since the previous report" in html
 
