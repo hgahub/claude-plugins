@@ -10,7 +10,8 @@ argument-hint: "[topic or question, e.g. \"web-app export\" | \"staging ports\"]
 A shared, file-based knowledge base about the team's applications and environments, readable and writable from
 any directory. Every claim carries a date and a source: treat it as evidence with a shelf life, not as facts.
 
-**Where:** `knowledge_dir` in `HGA config` (default `~/.hga/knowledge`), where `HGA` =
+**Where:** `knowledge_dir` in `HGA config` (default `~/.hga/knowledge`; a project's `.hga/config.json` can point
+it elsewhere, so run `HGA config` from the project's checkout), where `HGA` =
 `python3 "${CLAUDE_PLUGIN_ROOT}/skills/issue/scripts/hga_issue.py"` (spell it out in every Bash or shell
 call — a shell variable does not split in zsh). If the folder does not exist, say so and suggest
 `/hga:init` — do not answer from memory. `KB` = `${CLAUDE_PLUGIN_ROOT}/skills/knowledge/scripts`.

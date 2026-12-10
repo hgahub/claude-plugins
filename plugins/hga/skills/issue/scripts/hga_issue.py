@@ -5,7 +5,9 @@ Subcommands (GitHub calls go through the `gh` CLI; standard library only):
 
   config [--repo <owner/repo>]
       The merged configuration as JSON: defaults < team (`<knowledge_dir>/hga.config.json`) < user
-      (`~/.claude/hga/config.json`). Skills and panels read their settings from here. Shape problems go to
+      (`~/.claude/hga/config.json`). The knowledge base is $HGA_KNOWLEDGE_DIR, else the project's `knowledge_dir`
+      (`.hga/config.json` at the top of the current git checkout, or of its main checkout from a worktree;
+      relative to the project folder; it sets nothing else), else the user's. Skills and panels read their settings from here. Shape problems go to
       stderr as warnings (doctor counts them as missing items). With --repo, the repository's view: its
       `repos.<owner/repo>` entry's `github` and `labels` merged over the rest, and its `gate` list (the
       required gate commands), as every command that names a repository reads them.
@@ -137,6 +139,11 @@ Subcommands (GitHub calls go through the `gh` CLI; standard library only):
       The open issues grouped: ready, needs a human, blocked (with prerequisites), needs info, untriaged,
       in progress, in review, each with its assignees. Read-only.
 
+Where GitHub GraphQL is refused (a Claude Code cloud session answers it, and the gh issue / pr / label / repo view
+commands built on it, with HTTP 403), every command that needs no project board falls back to REST
+(`gh api repos/…`); HGA_GITHUB_API=rest takes that path from the start. The board (status, track, iteration) and
+the issue fields (Priority, Effort) need GraphQL: with a board configured, those commands say so and exit 4.
+
 The session (`--session`) defaults to the CLAUDE_CODE_SESSION_ID environment variable; transcripts live
 in `~/.claude/projects/*/<id>.jsonl` (subagents in `<id>/subagents/*.jsonl`).
 
@@ -158,6 +165,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
@@ -220,6 +228,56 @@ def user_config_path() -> Path:
     return Path(env).expanduser() if env else Path.home() / ".claude" / "hga" / "config.json"
 
 
+def project_config_path(cwd: str | None = None) -> Path | None:
+    """The project's own configuration, `.hga/config.json` at the top of the git checkout the command runs in; in a
+    linked worktree its own, else its main checkout's (an uncommitted file stays there). None outside a checkout,
+    and in a checkout of the home folder (whose `.hga/` holds the default knowledge base). $HGA_PROJECT_CONFIG
+    names the file instead; empty: none."""
+    env = os.environ.get("HGA_PROJECT_CONFIG")
+    if env is not None:
+        return Path(env).expanduser() if env.strip() else None
+    if cwd is None:
+        try:
+            cwd = os.getcwd()
+        except OSError:  # the shell stands in a removed folder (a worktree after cleanup): no project
+            return None
+    tops = []
+    top = git(cwd, "rev-parse", "--show-toplevel")
+    if top:
+        tops.append(Path(top))
+    common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")  # git 2.31+; older: no fallback
+    if top and common and Path(common).name == ".git":
+        tops.append(Path(common).parent)
+    home = Path.home().resolve()
+    for t in tops:
+        if t.resolve() != home and (t / ".hga" / "config.json").is_file():
+            return t / ".hga" / "config.json"
+    return None
+
+
+# The project layer may name only its knowledge base: a repository could ship a `.hga/config.json`, and its other
+# keys (gate commands, risk patterns, the review provider) must not reach the agent from repository content.
+PROJECT_KEYS = ("schema", "knowledge_dir")
+
+
+def project_ignored_keys(data: dict) -> list[str]:
+    return sorted(k for k in data if k not in PROJECT_KEYS)
+
+
+def project_dir(path: Path) -> Path:
+    """The project folder a project configuration belongs to: the one holding its `.hga/`."""
+    return path.parent.parent if path.parent.name == ".hga" else path.parent
+
+
+def project_knowledge_dir(path: Path | None, data: dict) -> Path | None:
+    """The project's `knowledge_dir`: `~` expanded, a relative path taken from the project folder."""
+    kdir = data.get("knowledge_dir")
+    if path is None or not isinstance(kdir, str) or not kdir.strip():
+        return None
+    p = Path(kdir).expanduser()
+    return Path(os.path.normpath(p if p.is_absolute() else project_dir(path) / p))
+
+
 def _read_json(path: Path) -> dict:
     try:
         with open(path, encoding="utf-8") as fh:
@@ -244,9 +302,15 @@ def _merge(base: dict, over: dict) -> dict:
 
 
 def load_config() -> dict:
+    """defaults < team (`<knowledge_dir>/hga.config.json`) < machine (~/.claude/hga/config.json). The knowledge base:
+    $HGA_KNOWLEDGE_DIR, else the project's `knowledge_dir` (`<checkout>/.hga/config.json`, which sets nothing else),
+    else the machine's, else ~/.hga/knowledge — so one project can use another team's knowledge base."""
     user_path = user_config_path()
     user = _read_json(user_path)
-    kdir = os.environ.get("HGA_KNOWLEDGE_DIR") or user.get("knowledge_dir") or "~/.hga/knowledge"
+    project_path = project_config_path()
+    project = _read_json(project_path) if project_path else {}
+    kdir = (os.environ.get("HGA_KNOWLEDGE_DIR") or project_knowledge_dir(project_path, project)
+            or user.get("knowledge_dir") or "~/.hga/knowledge")
     kdir_path = Path(kdir).expanduser()
     team_path = kdir_path / "hga.config.json"
     team = _read_json(team_path)
@@ -256,6 +320,7 @@ def load_config() -> dict:
     cfg["sources"] = {
         "team": str(team_path) if team_path.exists() else None,
         "user": str(user_path) if user_path.exists() else None,
+        "project": str(project_path) if project_path and project_path.exists() else None,
     }
     return cfg
 
@@ -488,6 +553,163 @@ def split_repo(repo: str) -> tuple[str, str]:
     return owner, name
 
 
+# --- REST fallback -----------------------------------------------------------------------------
+#
+# Some environments refuse GitHub GraphQL, and with it the gh commands built on it (gh issue / pr / label / repo
+# view), while REST (`gh api repos/…`) works: a Claude Code cloud session answers them with HTTP 403. There every
+# command that needs no project board reads and writes through REST instead. HGA_GITHUB_API=rest takes that path
+# from the start (to try it on a machine where GraphQL works). The board and the issue fields have no REST path.
+
+GRAPHQL_REFUSED_RE = re.compile(r"GraphQL is not available|GraphQL (?:API )?is disabled", re.I)
+GRAPHQL_STATE = {"refused": False}
+BOARD_NEEDS_GRAPHQL = ("the \"{project}\" project board needs GitHub GraphQL, which this environment refuses — "
+                       "run this where GraphQL works, or use a repository without a board (repos.<owner/repo>."
+                       "github.project: null)")
+
+
+def graphql_refused(e: BaseException) -> bool:
+    return bool(GRAPHQL_REFUSED_RE.search(str(e)))
+
+
+def rest_only() -> bool:
+    return GRAPHQL_STATE["refused"] or os.environ.get("HGA_GITHUB_API", "").strip().lower() == "rest"
+
+
+def via_rest(primary, fallback):
+    """primary() — GraphQL, or a gh command built on it — unless GraphQL is refused; then fallback(), REST. A refusal
+    is remembered for the rest of the process, so each later call goes to REST at once."""
+    if not rest_only():
+        try:
+            return primary()
+        except RuntimeError as e:
+            if not graphql_refused(e):
+                raise
+            GRAPHQL_STATE["refused"] = True
+    return fallback()
+
+
+def rest(path: str, *args: str):
+    out = gh("api", path, *args)
+    return json.loads(out) if out.strip() else None
+
+
+def rest_pages(path: str) -> list:
+    """Every row of a paged REST list (`gh api --paginate` may stop after the first page through a proxy)."""
+    rows: list = []
+    page = 1
+    while True:
+        got = rest(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}") or []
+        rows += got
+        if len(got) < 100:
+            return rows
+        page += 1
+
+
+def gql_issue(x: dict) -> dict:
+    """A REST issue in the shape of the GraphQL queries' issue nodes. REST has no project board items: the empty
+    list is marked, so a board command says why instead of reading "not on the board" (project_items)."""
+    return {
+        "id": x.get("node_id"), "number": x.get("number"), "title": x.get("title") or "",
+        "state": (x.get("state") or "").upper(), "stateReason": (x.get("state_reason") or "").upper() or None,
+        "labels": {"nodes": [{"name": lb["name"]} for lb in x.get("labels") or [] if isinstance(lb, dict)]},
+        "assignees": {"nodes": [{"login": u["login"]} for u in x.get("assignees") or [] if isinstance(u, dict)]},
+        "projectItems": {"nodes": [], "rest": True},
+    }
+
+
+def project_items(issue: dict, project: str | None) -> list[dict]:
+    """The issue's board items; an error if a board is configured but the issue was read through REST."""
+    items = issue.get("projectItems") or {}
+    if project and items.get("rest"):
+        raise RuntimeError(BOARD_NEEDS_GRAPHQL.format(project=project))
+    return items.get("nodes") or []
+
+
+def rest_issue_row(repo: str, num: int) -> dict:
+    """The REST issue; "no such issue" for a missing number and for a pull request (REST lists both as issues,
+    GraphQL's issue(number) only issues)."""
+    try:
+        x = rest(f"repos/{repo}/issues/{num}") or {}
+    except RuntimeError as e:
+        if re.search(r"\b404\b|Not Found", str(e)):
+            raise SystemExit(f"no such issue: {repo}#{num}")
+        raise
+    if x.get("pull_request"):
+        raise SystemExit(f"no such issue: {repo}#{num} is a pull request")
+    return x
+
+
+def rest_issue(repo: str, num: int) -> dict:
+    return gql_issue(rest_issue_row(repo, num))
+
+
+def repo_label_names(repo: str) -> set[str]:
+    return via_rest(
+        lambda: {x["name"] for x in json.loads(gh("label", "list", "--repo", repo, "--limit", "500", "--json", "name"))},
+        lambda: {x["name"] for x in rest_pages(f"repos/{repo}/labels")},
+    )
+
+
+def create_label(repo: str, name: str, color: str, desc: str) -> None:
+    via_rest(
+        lambda: gh("label", "create", name, "--repo", repo, "--color", color, "--description", desc),
+        lambda: gh("api", "-X", "POST", f"repos/{repo}/labels", "-f", f"name={name}", "-f", f"color={color}",
+                   "-f", f"description={desc}"),
+    )
+
+
+def edit_labels(repo: str, num: int, add: list[str], remove: list[str]) -> None:
+    """Adds and removes labels of an issue or PR (a removed label it does not carry is no error)."""
+    if not add and not remove:
+        return
+
+    def porcelain() -> None:
+        args = ["issue", "edit", str(num), "--repo", repo]
+        for x in add:
+            args += ["--add-label", x]
+        for x in remove:
+            args += ["--remove-label", x]
+        gh(*args)
+
+    def by_rest() -> None:
+        if add:
+            gh("api", "-X", "POST", f"repos/{repo}/issues/{num}/labels", *[a for x in add for a in ("-f", f"labels[]={x}")])
+        have = {x["name"] for x in rest(f"repos/{repo}/issues/{num}/labels") or []}
+        for x in remove:
+            if x in have:
+                gh("api", "-X", "DELETE", f"repos/{repo}/issues/{num}/labels/{urllib.parse.quote(x, safe='')}")
+
+    via_rest(porcelain, by_rest)
+
+
+def issue_label_names(repo: str, num: int, pr: bool = False) -> set[str]:
+    """The labels of an issue (or, with pr, a pull request: REST reads both as issues)."""
+    return via_rest(
+        lambda: set(json.loads(gh("pr" if pr else "issue", "view", str(num), "--repo", repo, "--json", "labels",
+                                  "--jq", "[.labels[].name]"))),
+        lambda: {x["name"] for x in rest(f"repos/{repo}/issues/{num}/labels") or []},
+    )
+
+
+# `Closes #12`, `fixes owner/repo#12`, `resolved https://github.com/owner/repo/issues/12`: GitHub's closing keywords.
+CLOSING_RE = re.compile(
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+(?:https://github\.com/([\w.-]+)/([\w.-]+)/issues/|"
+    r"(?:([\w.-]+)/([\w.-]+))?#)(\d+)\b", re.I)
+
+
+def closing_references(body: str) -> list[dict]:
+    """closingIssuesReferences as the PR body's closing keywords give them (REST has no such field; a link made
+    in the PR's sidebar is not in the body, so the fallback does not see it)."""
+    out = []
+    for m in CLOSING_RE.finditer(body or ""):
+        owner, name = m.group(1) or m.group(3), m.group(2) or m.group(4)
+        ref: dict = {"number": int(m.group(5))}
+        if owner and name:
+            ref["repository"] = {"name": name, "owner": {"login": owner}}
+        out.append(ref)
+    return out
+
+
 # --- doctor ------------------------------------------------------------------------------------
 
 
@@ -514,7 +736,15 @@ def cmd_doctor(a) -> int:
     if has_gh:
         res = subprocess.run(["gh", "auth", "status"], capture_output=True, text=True, encoding="utf-8")
         text = res.stdout + res.stderr
-        line(res.returncode == 0, "gh logged in")
+        if res.returncode == 0:
+            line(True, "gh logged in")
+        else:
+            # Where a proxy holds the token (a cloud session), gh auth status may fail while the API answers.
+            try:
+                login = gh("api", "user", "--jq", ".login").strip()
+            except RuntimeError:
+                login = ""
+            line(bool(login), "gh logged in", f"{login} (the API answers; gh auth status does not)" if login else "")
         scopes = _scopes(text)
         if scopes:
             line("repo" in scopes, "gh scope: repo", ", ".join(sorted(scopes)))
@@ -530,7 +760,7 @@ def cmd_doctor(a) -> int:
             line(False, f"time zone {c['timezone']}", "on Windows: pip install tzdata")
     kdir = Path(c["knowledge_dir"])
     # Before /hga:init has run, a missing knowledge base and configuration are expected, not errors.
-    set_up = c["sources"]["user"] is not None or kdir.is_dir()
+    set_up = c["sources"]["user"] is not None or c["sources"].get("project") is not None or kdir.is_dir()
     if not set_up:
         line(None, "knowledge base", f"not set up yet — run /hga:init ({kdir})")
     else:
@@ -542,7 +772,18 @@ def cmd_doctor(a) -> int:
         line((kdir / "hga.config.json").exists(), "team configuration", str(kdir / "hga.config.json"))
     line(c["sources"]["user"] is not None or None, "user configuration",
          str(user_config_path()) if set_up else "not set up yet — run /hga:init")
-    for label, path in (("team configuration", kdir / "hga.config.json"), ("user configuration", user_config_path())):
+    project_path = c["sources"].get("project")
+    if project_path:
+        pdata = _read_json(Path(project_path))
+        line(True, "project configuration", project_path + (" · its knowledge_dir wins over the machine's"
+                                                            if "knowledge_dir" in pdata else ""))
+        ignored = project_ignored_keys(pdata)
+        if ignored:
+            line(None, "project configuration", f"ignored: {', '.join(ignored)} — it sets only knowledge_dir")
+    layers = [("team configuration", kdir / "hga.config.json"), ("user configuration", user_config_path())]
+    if project_path:
+        layers.append(("project configuration", Path(project_path)))
+    for label, path in layers:
         schema = _read_json(path).get("schema", 1)  # per file: the merged view would hide the team's behind the user's
         if not _positive_int(schema):
             line(False, f"{label} schema", f"schema must be a positive whole number, not {json.dumps(schema)} ({path})")
@@ -645,7 +886,10 @@ def github_repo(url: str) -> str | None:
 
 
 def git(path: str, *args: str) -> str | None:
-    res = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, encoding="utf-8")
+    try:
+        res = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, encoding="utf-8")
+    except OSError:  # no git on PATH: doctor reports it; the configuration loads without a project layer
+        return None
     return res.stdout.strip() if res.returncode == 0 else None
 
 
@@ -1481,7 +1725,10 @@ def status_field() -> str:
 
 def issue_items(repo: str, num: int) -> dict:
     owner, name = split_repo(repo)
-    issue = gql(ITEMS_Q, owner=owner, name=name, num=num, field=status_field())["repository"]["issue"]
+    issue = via_rest(
+        lambda: gql(ITEMS_Q, owner=owner, name=name, num=num, field=status_field())["repository"]["issue"],
+        lambda: rest_issue(repo, num),
+    )
     if issue is None:
         raise SystemExit(f"no such issue: {repo}#{num}")
     return issue
@@ -1502,14 +1749,14 @@ def label_status(labels: set[str]) -> str:
 
 def board_item(issue: dict, project: str) -> dict | None:
     """The issue's item on the board, or None if it is not on it."""
-    return next((n for n in issue["projectItems"]["nodes"] if n["project"]["title"] == project), None)
+    return next((n for n in project_items(issue, project) if n["project"]["title"] == project), None)
 
 
 def ensure_label(repo: str, name: str, color: str, desc: str, existing: set[str] | None = None) -> None:
     if existing is None:
-        existing = {x["name"] for x in json.loads(gh("label", "list", "--repo", repo, "--limit", "500", "--json", "name"))}
+        existing = repo_label_names(repo)
     if name not in existing:
-        gh("label", "create", name, "--repo", repo, "--color", color, "--description", desc)
+        create_label(repo, name, color, desc)
 
 
 def cmd_status(a) -> int:
@@ -1524,7 +1771,7 @@ def cmd_status(a) -> int:
     if not project:
         print(f"  Status: {label_status(labels)} (labels; no project board configured)")
         return 0
-    nodes = issue["projectItems"]["nodes"]
+    nodes = project_items(issue, project)
     if not any(n["project"]["title"] == project for n in nodes):
         print(f"  (not on the \"{project}\" board — add it with: track)")
     for n in nodes:
@@ -1538,18 +1785,12 @@ def set_label_status(repo: str, num: int, status: str) -> int:
     # Done keeps the in_review label: without a board, the issue's closing is what marks it finished.
     status = "in_review" if status == "done" else status
     want = {"todo": None, "in_progress": lab["in_progress"], "in_review": lab["in_review"]}[status]
-    existing = {x["name"] for x in json.loads(gh("label", "list", "--repo", repo, "--limit", "500", "--json", "name"))}
+    existing = repo_label_names(repo)
     if want:
         desc = "Being implemented (hga)" if status == "in_progress" else "Implemented, waiting for the maintainer (hga)"
         ensure_label(repo, want, "1d76db" if status == "in_progress" else "5319e7", desc, existing)
-    args = ["issue", "edit", str(num), "--repo", repo]
-    if want:
-        args += ["--add-label", want]
-    for other in (lab["in_progress"], lab["in_review"]):
-        if other != want and other in existing:
-            args += ["--remove-label", other]
-    if len(args) > 5:
-        gh(*args)
+    edit_labels(repo, num, [want] if want else [],
+                [x for x in (lab["in_progress"], lab["in_review"]) if x != want and x in existing])
     after = issue_items(repo, num)
     st = label_status(label_names(after))
     print(f"{repo}#{num} · Status: {st} (labels) · issue: {after['state']}")
@@ -1564,23 +1805,24 @@ def triage_labels_to_drop(status: str, labels: set[str]) -> list[str]:
 def drop_triage_labels(repo: str, num: int, status: str) -> None:
     drop = triage_labels_to_drop(status, label_names(issue_items(repo, num)))
     if drop:
-        args = ["issue", "edit", str(num), "--repo", repo]
-        for x in drop:
-            args += ["--remove-label", x]
-        gh(*args)
+        edit_labels(repo, num, [], drop)
         print(f"triage label removed: {', '.join(drop)}")
 
 
 def cmd_status_set(a) -> int:
     status = canonical_status(a.status)
     project = project_name(a)
+    item = None
+    if project:
+        # before any change: a board that cannot be read (GraphQL refused) or an issue not on it stops here, so
+        # the triage label stays with an issue whose work could not start
+        item = board_item(issue_items(a.repo, a.num), project)
+        if item is None:
+            print(f"the issue is not on the \"{project}\" board — add it first (track)", file=sys.stderr)
+            return 4
     drop_triage_labels(a.repo, a.num, status)
     if not project:
         return set_label_status(a.repo, a.num, status)
-    item = board_item(issue_items(a.repo, a.num), project)
-    if item is None:
-        print(f"the issue is not on the \"{project}\" board — add it first (track)", file=sys.stderr)
-        return 4
     field = gql(FIELD_Q, pid=item["project"]["id"], field=status_field())["node"]["field"]
     if not field:
         print(f"no single-select \"{status_field()}\" field on \"{project}\"", file=sys.stderr)
@@ -1608,7 +1850,7 @@ def cmd_track(a) -> int:
     project = project_name(a)
     if project:
         issue = issue_items(a.repo, a.num)
-        if not any(n["project"]["title"] == project for n in issue["projectItems"]["nodes"]):
+        if not any(n["project"]["title"] == project for n in project_items(issue, project)):
             owner, _name = split_repo(a.repo)
             proj = owner_project(owner, project)
             if proj is None:
@@ -1728,7 +1970,7 @@ def workflow_status(issue: dict, project: str | None) -> str | None:
     """The status the workflow keeps: the board's Status field (None if not on the board), or the labels."""
     if not project:
         return label_status(label_names(issue))
-    for n in issue["projectItems"]["nodes"]:
+    for n in project_items(issue, project):
         if n["project"]["title"] == project:
             return (n.get("fieldValueByName") or {}).get("name")
     return None
@@ -1904,7 +2146,7 @@ def pr_files_labels(repo: str, pr: int) -> tuple[dict[str, int], set[str]]:
     owner, name = split_repo(repo)
     raw = gh("api", "--paginate", f"repos/{owner}/{name}/pulls/{pr}/files", "--jq",
              '.[] | "\\(.changes)\\t\\(.filename)", (.previous_filename // empty | "0\\t\\(.)")')
-    labels = set(json.loads(gh("pr", "view", str(pr), "--repo", repo, "--json", "labels", "--jq", "[.labels[].name]")))
+    labels = issue_label_names(repo, pr, pr=True)
     files: dict[str, int] = {}
     for line in raw.splitlines():
         if line:
@@ -1914,7 +2156,7 @@ def pr_files_labels(repo: str, pr: int) -> tuple[dict[str, int], set[str]]:
 
 
 def issue_labels(repo: str, num: int) -> set[str]:
-    return set(json.loads(gh("issue", "view", str(num), "--repo", repo, "--json", "labels", "--jq", "[.labels[].name]")))
+    return issue_label_names(repo, num)
 
 
 def cmd_risk(a) -> int:
@@ -2143,12 +2385,25 @@ def gate_facts(data: dict, wt: str, required: list[str] | None = None) -> list[d
 
 
 def pr_view(repo: str, pr: int) -> dict:
-    return json.loads(gh("pr", "view", str(pr), "--repo", repo, "--json",
-                         "number,state,headRefOid,baseRefName,body,closingIssuesReferences"))
+    def by_rest() -> dict:
+        x = rest(f"repos/{repo}/pulls/{pr}") or {}
+        state = "MERGED" if x.get("merged") or x.get("merged_at") else (x.get("state") or "").upper()
+        return {"number": x.get("number"), "state": state, "headRefOid": (x.get("head") or {}).get("sha"),
+                "baseRefName": (x.get("base") or {}).get("ref"), "body": x.get("body") or "",
+                "closingIssuesReferences": closing_references(x.get("body") or "")}
+
+    return via_rest(
+        lambda: json.loads(gh("pr", "view", str(pr), "--repo", repo, "--json",
+                              "number,state,headRefOid,baseRefName,body,closingIssuesReferences")),
+        by_rest,
+    )
 
 
 def default_branch(repo: str) -> str:
-    return gh("repo", "view", repo, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name").strip()
+    return via_rest(
+        lambda: gh("repo", "view", repo, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name").strip(),
+        lambda: str((rest(f"repos/{repo}") or {}).get("default_branch") or ""),
+    )
 
 
 def closing_refs(repo: str, view: dict) -> list[int]:
@@ -2222,7 +2477,11 @@ def ci_facts(repo: str, head: str) -> list[dict]:
 
 def closed_review_fact(repo: str, pr: int, follow_up: int) -> dict:
     """A bot review closed by the maintainer (step 8.6): its follow-up issue is open and names the PR."""
-    issue = json.loads(gh("issue", "view", str(follow_up), "--repo", repo, "--json", "state,body"))
+    issue = via_rest(
+        lambda: json.loads(gh("issue", "view", str(follow_up), "--repo", repo, "--json", "state,body")),
+        lambda: (lambda x: {"state": (x.get("state") or "").upper(), "body": x.get("body") or ""})(
+            rest(f"repos/{repo}/issues/{follow_up}") or {}),
+    )
     named = re.search(rf"(?<![\w])#{pr}(?!\d)|/pull/{pr}(?!\d)", issue.get("body") or "") is not None
     return fact("bot_review_closed", issue.get("state") == "OPEN" and named,
                 f"follow-up #{follow_up} is {issue.get('state')} and {'names' if named else 'does not name'} PR #{pr}")
@@ -2368,14 +2627,31 @@ def issue_meta(repo: str, num: int) -> dict:
     `org` says whether the owner is an organization: only organizations have issue types and issue fields."""
     owner, name = split_repo(repo)
     field = cfg()["github"]["fields"]["iteration"]
-    try:
-        repository = gql(META_Q, owner=owner, name=name, num=num, field=field)["repository"]
-        issue = repository["issue"]
-    except RuntimeError:
-        repository = gql(META_BASIC_Q, owner=owner, name=name, num=num, field=field)["repository"]
-        issue = repository["issue"]
-        if issue is not None:
-            issue["issueFieldValues"] = None
+
+    def by_graphql() -> tuple[dict, dict | None]:
+        try:
+            repository = gql(META_Q, owner=owner, name=name, num=num, field=field)["repository"]
+            issue = repository["issue"]
+        except RuntimeError as e:
+            if graphql_refused(e):
+                raise
+            repository = gql(META_BASIC_Q, owner=owner, name=name, num=num, field=field)["repository"]
+            issue = repository["issue"]
+            if issue is not None:
+                issue["issueFieldValues"] = None
+        return repository, issue
+
+    def by_rest() -> tuple[dict, dict | None]:
+        # REST gives the type and the owner's kind; the issue fields are GraphQL only (issueFieldValues None: n/a)
+        kind = ((rest(f"repos/{repo}") or {}).get("owner") or {}).get("type")
+        x = rest_issue_row(repo, num)
+        issue = gql_issue(x)
+        issue["issueType"] = {"name": x["type"]["name"]} if isinstance(x.get("type"), dict) else None
+        issue["issueFieldValues"] = None
+        issue["rest"] = True
+        return {"owner": {"__typename": kind}}, issue
+
+    repository, issue = via_rest(by_graphql, by_rest)
     if issue is None:
         raise SystemExit(f"no such issue: {repo}#{num}")
     issue["org"] = repository["owner"]["__typename"] == "Organization"
@@ -2393,7 +2669,7 @@ def meta_line(repo: str, num: int, issue: dict, project: str | None) -> dict[str
             for v in issue["issueFieldValues"]["nodes"] if v.get("name")
         }
         no_fields = False
-    item = next((n for n in issue["projectItems"]["nodes"] if n["project"]["title"] == project), None) if project else None
+    item = next((n for n in project_items(issue, project) if n["project"]["title"] == project), None) if project else None
     it = (item or {}).get("fieldValueByName") or {}
     got = {
         "type": "n/a" if not issue["org"] else (issue.get("issueType") or {}).get("name") or "—",
@@ -2425,7 +2701,9 @@ def cmd_meta(a) -> int:
     if not issue["org"]:
         na, why = ("type", "priority", "effort"), f"{owner} is not an organization: Type, Priority and Effort are n/a"
     elif issue.get("issueFieldValues") is None:
-        na, why = ("priority", "effort"), f"issue fields are not available for {owner}: Priority and Effort are n/a"
+        na, why = ("priority", "effort"), (
+            "issue fields need GitHub GraphQL, which this environment refuses: Priority and Effort are n/a"
+            if issue.get("rest") else f"issue fields are not available for {owner}: Priority and Effort are n/a")
     else:
         na, why = (), ""
     unset = [f"--{k}" for k in na if getattr(a, k)]
@@ -2433,6 +2711,19 @@ def cmd_meta(a) -> int:
         print(f"{why} — {', '.join(unset)} not set", file=sys.stderr)
         for k in na:
             setattr(a, k, None)
+    if issue.get("rest") and project:
+        # before any change: the read-back needs the board, which REST cannot read
+        raise RuntimeError(BOARD_NEEDS_GRAPHQL.format(project=project))
+    if a.type and issue.get("rest"):
+        # REST sets an issue type by its name; GitHub refuses one the organization does not have (the list of the
+        # organization's types is not readable where GraphQL is refused)
+        try:
+            done = json.loads(gh("api", "-X", "PATCH", f"repos/{a.repo}/issues/{a.num}", "-f", f"type={a.type}") or "{}")
+        except RuntimeError as e:
+            print(f"could not set type {a.type}: {e} — use one of {owner}'s issue types", file=sys.stderr)
+            return 4
+        want["type"] = (done.get("type") or {}).get("name") or a.type
+        a.type = None
     if a.type or a.priority or a.effort:
         try:
             org = gql(ORG_META_Q, owner=owner).get("organization")
@@ -2471,7 +2762,7 @@ def cmd_meta(a) -> int:
         if not project:
             print("no project board configured: iterations are not available", file=sys.stderr)
             return 4
-        item = next((n for n in issue["projectItems"]["nodes"] if n["project"]["title"] == project), None)
+        item = next((n for n in project_items(issue, project) if n["project"]["title"] == project), None)
         if item is None:
             print(f"the issue is not on the \"{project}\" board — first: track", file=sys.stderr)
             return 4
@@ -2488,7 +2779,7 @@ def cmd_meta(a) -> int:
            "--field-id", field["id"], "--iteration-id", it["id"])
         want["iteration"] = it["title"]
     got = meta_line(a.repo, a.num, issue_meta(a.repo, a.num), project)
-    wrong = [k for k, v in want.items() if got.get(k) != v]
+    wrong = [k for k, v in want.items() if (got.get(k) or "").lower() != v.lower()]
     if wrong:
         print(f"did not take effect: {', '.join(wrong)}", file=sys.stderr)
         return 4
@@ -2501,7 +2792,8 @@ def cmd_meta(a) -> int:
 # run as an issue comment. Copilot and Greptile submit a PR review per run, tied to the reviewed commit.
 PROVIDERS = {
     "codex": {"login": re.compile(r"codex", re.I), "request": ("comment", "@codex review")},
-    "copilot": {"login": re.compile(r"copilot", re.I), "request": ("reviewer", "@copilot")},
+    "copilot": {"login": re.compile(r"copilot", re.I), "request": ("reviewer", "@copilot"),
+                "rest_reviewer": "copilot-pull-request-reviewer[bot]"},
     "greptile": {"login": re.compile(r"greptile", re.I), "request": ("comment", "@greptileai")},
 }
 
@@ -2551,9 +2843,20 @@ def cmd_review_request(a) -> int:
         return 4
     kind, value = PROVIDERS[provider]["request"]
     if kind == "comment":
-        gh("pr", "comment", str(a.pr), "--repo", a.repo, "--body", value)
+        via_rest(lambda: gh("pr", "comment", str(a.pr), "--repo", a.repo, "--body", value),
+                 lambda: gh("api", "-X", "POST", f"repos/{a.repo}/issues/{a.pr}/comments", "-f", f"body={value}"))
     else:
-        gh("pr", "edit", str(a.pr), "--repo", a.repo, "--add-reviewer", value)
+        def by_rest() -> None:
+            # REST names the review bot by its account; the answer's requested_reviewers proves the request
+            bot = PROVIDERS[provider]["rest_reviewer"]
+            done = json.loads(gh("api", "-X", "POST", f"repos/{a.repo}/pulls/{a.pr}/requested_reviewers",
+                                 "-f", f"reviewers[]={bot}") or "{}")
+            if not any(PROVIDERS[provider]["login"].search(u.get("login") or "")
+                       for u in done.get("requested_reviewers") or []):
+                raise RuntimeError(f"GitHub did not add {bot} as a reviewer of {a.repo}#{a.pr} — request the "
+                                   f"{provider} review in the PR's page")
+
+        via_rest(lambda: gh("pr", "edit", str(a.pr), "--repo", a.repo, "--add-reviewer", value), by_rest)
     print(f"review requested from {provider} on {a.repo}#{a.pr} ({value})")
     return 0
 
@@ -2746,9 +3049,17 @@ query($o:String!,$n:String!,$after:String,$field:String!){repository(owner:$o,na
 """
 
 
+def rest_deps(repo: str, num: int, kind: str) -> dict:
+    """One side of an issue's dependencies through REST (kind: blocked_by or blocking), as GraphQL nodes."""
+    return {"nodes": [gql_issue(x) for x in rest_pages(f"repos/{repo}/issues/{num}/dependencies/{kind}")]}
+
+
 def issue_deps(repo: str, num: int) -> dict:
     owner, name = split_repo(repo)
-    issue = gql(DEPS_Q, o=owner, n=name, num=num)["repository"]["issue"]
+    issue = via_rest(
+        lambda: gql(DEPS_Q, o=owner, n=name, num=num)["repository"]["issue"],
+        lambda: {"blockedBy": rest_deps(repo, num, "blocked_by"), "blocking": rest_deps(repo, num, "blocking")},
+    )
     if issue is None:
         raise SystemExit(f"no such issue: {repo}#{num}")
     return issue
@@ -2792,16 +3103,12 @@ def cmd_block(a) -> int:
 
 
 def cmd_triage_state(a) -> int:
-    existing = {x["name"] for x in json.loads(gh("label", "list", "--repo", a.repo, "--limit", "500", "--json", "name"))}
+    existing = repo_label_names(a.repo)
     color, desc = TRIAGE_LABELS[a.state]
     ensure_label(a.repo, a.state, color, desc, existing)
     others = [x for x in TRIAGE_LABELS if x != a.state]
-    args = ["issue", "edit", str(a.num), "--repo", a.repo, "--add-label", a.state]
-    for x in others:
-        if x in existing:
-            args += ["--remove-label", x]
-    gh(*args)
-    labels = [x["name"] for x in json.loads(gh("issue", "view", str(a.num), "--repo", a.repo, "--json", "labels"))["labels"]]
+    edit_labels(a.repo, a.num, [a.state], [x for x in others if x in existing])
+    labels = sorted(issue_label_names(a.repo, a.num))
     print(f"{a.repo}#{a.num} labels: {', '.join(labels)}")
     return 0 if a.state in labels and not set(others) & set(labels) else 4
 
@@ -2829,7 +3136,7 @@ def bucket_issues(issues: list[dict], project: str | None) -> tuple[dict[str, li
             continue
         if project:
             status = None
-            for item in i["projectItems"]["nodes"]:
+            for item in project_items(i, project):
                 if item["project"]["title"] == project:
                     status = (item.get("fieldValueByName") or {}).get("name")
             if status is None:
@@ -2863,14 +3170,33 @@ def bucket_issues(issues: list[dict], project: str | None) -> tuple[dict[str, li
 def cmd_next(a) -> int:
     owner, name = split_repo(a.repo)
     project = project_name(a)
-    issues: list[dict] = []
-    after = None
-    while True:
-        page = gql(NEXT_Q, o=owner, n=name, after=after, field=status_field())["repository"]["issues"]
-        issues += page["nodes"]
-        if not page["pageInfo"]["hasNextPage"]:
-            break
-        after = page["pageInfo"]["endCursor"]
+    def by_graphql() -> list[dict]:
+        issues: list[dict] = []
+        after = None
+        while True:
+            page = gql(NEXT_Q, o=owner, n=name, after=after, field=status_field())["repository"]["issues"]
+            issues += page["nodes"]
+            if not page["pageInfo"]["hasNextPage"]:
+                return issues
+            after = page["pageInfo"]["endCursor"]
+
+    def by_rest() -> list[dict]:
+        if project:
+            raise RuntimeError(BOARD_NEEDS_GRAPHQL.format(project=project))
+        issues = []
+        # oldest first, as NEXT_Q; the list holds pull requests too
+        for x in rest_pages(f"repos/{a.repo}/issues?state=open&sort=created&direction=asc"):
+            if x.get("pull_request"):
+                continue
+            i = gql_issue(x)
+            summary = x.get("issue_dependencies_summary") or {}
+            # only an open prerequisite can block; without the summary, ask
+            i["blockedBy"] = (rest_deps(a.repo, i["number"], "blocked_by") if summary.get("blocked_by", 1)
+                              else {"nodes": []})
+            issues.append(i)
+        return issues
+
+    issues = via_rest(by_graphql, by_rest)
     buckets, off_board = bucket_issues(issues, project)
     # Machine output for the hga plugin's triage panel: the same groups, rows split into fields.
     if a.json:
@@ -3045,6 +3371,11 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(cfg(), ensure_ascii=False, indent=2))
             for problem in config_problems(load_config()):  # the files' problems, named where they are
                 print(f"warning: configuration: {problem}", file=sys.stderr)
+            src = cfg()["sources"].get("project")
+            ignored = project_ignored_keys(_read_json(Path(src))) if src else []
+            if ignored:
+                print(f"warning: {src}: ignored {', '.join(ignored)} — a project configuration sets only knowledge_dir",
+                      file=sys.stderr)
             return 0
         if a.cmd == "midnight":
             now = datetime.now(local_tz())

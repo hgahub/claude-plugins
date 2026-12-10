@@ -118,6 +118,7 @@ def test_map_relations_and_cleanup(tmp_path):
 def test_default_root_follows_the_machine_config(tmp_path, monkeypatch):
     import kb_common
     monkeypatch.delenv("HGA_KNOWLEDGE_DIR", raising=False)
+    monkeypatch.setenv("HGA_PROJECT_CONFIG", "")
     cfg = tmp_path / "config.json"
     monkeypatch.setenv("HGA_USER_CONFIG", str(cfg))
     assert kb_common.default_root() == "~/.hga/knowledge"
@@ -125,6 +126,23 @@ def test_default_root_follows_the_machine_config(tmp_path, monkeypatch):
     assert kb_common.default_root() == "/srv/kb"
     monkeypatch.setenv("HGA_KNOWLEDGE_DIR", "/env/kb")
     assert kb_common.default_root() == "/env/kb"
+
+
+def test_default_root_follows_the_project_config_like_hga_config(tmp_path, monkeypatch):
+    import kb_common
+    hga = load("hga_issue", "issue/scripts/hga_issue.py")
+    monkeypatch.delenv("HGA_KNOWLEDGE_DIR", raising=False)
+    monkeypatch.setenv("HGA_USER_CONFIG", str(tmp_path / "user.json"))
+    (tmp_path / "user.json").write_text('{"knowledge_dir": "/srv/kb"}', encoding="utf-8")
+    proj = tmp_path / "proj"
+    (proj / ".hga").mkdir(parents=True)
+    monkeypatch.setenv("HGA_PROJECT_CONFIG", str(proj / ".hga" / "config.json"))
+    assert kb_common.default_root() == "/srv/kb"  # no project file yet
+    (proj / ".hga" / "config.json").write_text('{"knowledge_dir": "../team-kb"}', encoding="utf-8")
+    want = str(tmp_path / "team-kb")
+    assert kb_common.default_root() == want
+    hga.CFG = {}
+    assert hga.load_config()["knowledge_dir"] == want
 
 
 GUIDE = Path(__file__).resolve().parents[2] / "plugins" / "hga" / "skills" / "init" / "templates" / "guide.md"
@@ -177,3 +195,20 @@ def test_broken_metrics_records_are_errors(tmp_path):
     assert "metrics/acme/web-app/2-a.json:1: a metrics record needs an integer `schema`" in text
     assert "metrics/acme/web-app/3-a.json:2: looks like a secret (GitHub token)" in text
     assert len(errors) == 3 and warnings == []
+
+
+def test_default_root_stops_on_a_malformed_project_file(tmp_path, monkeypatch):
+    import kb_common
+    import pytest
+    monkeypatch.delenv("HGA_KNOWLEDGE_DIR", raising=False)
+    monkeypatch.setenv("HGA_USER_CONFIG", str(tmp_path / "user.json"))
+    (tmp_path / "user.json").write_text('{"knowledge_dir": "/srv/kb"}', encoding="utf-8")
+    bad = tmp_path / "p" / ".hga" / "config.json"
+    bad.parent.mkdir(parents=True)
+    bad.write_text('{"knowledge_dir": "../team-kb",}', encoding="utf-8")
+    monkeypatch.setenv("HGA_PROJECT_CONFIG", str(bad))
+    with pytest.raises(SystemExit, match="invalid JSON"):
+        kb_common.default_root()
+    bad.write_text('["not", "an", "object"]', encoding="utf-8")
+    with pytest.raises(SystemExit, match="invalid JSON"):
+        kb_common.default_root()
