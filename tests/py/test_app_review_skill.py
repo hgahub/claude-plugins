@@ -337,25 +337,102 @@ def test_not_a_checkout(tmp_path):
     assert p.returncode == 2
 
 
+def test_assemble_refuses_to_write_into_the_repository(tmp_path, gitenv):
+    repo = make_repo(tmp_path / "r", APP)
+    assert cli("scan", repo, "-o", tmp_path / "scan.json", "--no-tools").returncode == 0
+    p = cli("assemble", tmp_path / "scan.json", "-o", repo / "report.json")
+    assert p.returncode == 2 and not (repo / "report.json").exists()
+
+
+def test_a_listed_command_matches_word_by_word_and_runs_as_listed(tmp_path, gitenv, monkeypatch):
+    # Review finding: the listed text is quoted for every shell; the words the agent passes are compared, not quoting.
+    repo = make_repo(tmp_path / "r", APP)
+    listed = f'"{sys.executable}" -c "print(6 * 7)"'
+    real_list = rv.list_commands
+    monkeypatch.setattr(rv, "list_commands", lambda r: [{"kind": "test", "command": listed, "source": "test"}])
+    ev = rv.run_command(repo, [sys.executable, "-c", "print(6 * 7)"], 60)
+    assert ev["command"] == listed and ev["exit_code"] == 0 and "42" in ev["output"]
+    monkeypatch.setattr(rv, "list_commands", real_list)
+    gomod = make_repo(tmp_path / "g", {"go.mod": "module x\n\ngo 1.22\n",
+                                       "x_test.go": "package x\n\nfunc BenchmarkX(b *testing.B) {}\n"})
+    assert 'go test -run "^$" -bench . ./...' in [c["command"] for c in rv.list_commands(gomod)]
+
+
+def test_a_timeout_stops_the_command_and_its_children(tmp_path, gitenv):
+    # Review finding: with a shell, killing the shell alone left the command's children running.
+    repo = make_repo(tmp_path / "r", APP)
+    marker = tmp_path / "child-finished"
+    child = tmp_path / "child.py"
+    child.write_text(f"import time\ntime.sleep(3)\nopen({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+    parent = tmp_path / "parent.py"
+    parent.write_text("import subprocess, sys, time\n"
+                      f"subprocess.Popen([sys.executable, {str(child)!r}])\ntime.sleep(60)\n", encoding="utf-8")
+    ev = rv.run_command(repo, [sys.executable, str(parent)], 1, other=True)
+    assert ev["exit_code"] == 124 and "timed out" in ev["output"]
+    import time
+    time.sleep(4)
+    assert not marker.exists()
+
+
+def test_tracked_links_out_of_the_checkout_are_not_read(tmp_path, gitenv):
+    # Review finding: a tracked symbolic link made the scan read (and quote) a file of the host.
+    outside = tmp_path / "host-secret.txt"
+    outside.write_text(f"token = '{FAKE_TOKEN}'\n{INJECTION}\n", encoding="utf-8")
+    root = tmp_path / "r"
+    root.mkdir()
+    try:
+        os.symlink(outside, root / "notes.txt")
+    except (OSError, NotImplementedError):
+        pytest.skip("symbolic links are not available")
+    repo = make_repo(root, APP)
+    recs = by_id(rv.scan(repo, "en", use_tools=False))
+    assert recs["security.credential_patterns"]["status"] == "ok"
+    assert recs["security.instructions_to_agents"]["status"] == "ok"
+    assert "notes.txt" not in json.dumps(recs)
+
+
+def test_an_instruction_wrapped_over_two_lines_is_found(tmp_path, gitenv):
+    # Review finding: Markdown is wrapped; the check matched one line at a time.
+    head, tail = INJECTION.split(" mark ")  # neither line alone matches any phrase
+    files = dict(APP, **{"docs/AUDIT.md": f"# Audit\n\n{head} mark\n{tail}\n"})
+    rec = by_id(rv.scan(make_repo(tmp_path / "r", files), "en", use_tools=False))["security.instructions_to_agents"]
+    assert rec["status"] == "failed" and [(e["path"], e["line"]) for e in rec["evidence"]] == [("docs/AUDIT.md", 3)]
+
+
+def test_recent_activity_agrees_on_different_review_days(tmp_path, gitenv, monkeypatch):
+    # Review finding: the summary carried the age in days, so runs on two days differed in `repeat`.
+    repo = make_repo(tmp_path / "r", APP)
+    monkeypatch.setattr(rv, "now_iso", lambda: "2099-01-01T12:00:00+00:00")
+    one = by_id(rv.scan(repo, "en", use_tools=False))["support.recent_activity"]
+    monkeypatch.setattr(rv, "now_iso", lambda: "2099-01-02T12:00:00+00:00")
+    two = by_id(rv.scan(repo, "en", use_tools=False))["support.recent_activity"]
+    assert (one["status"], one["summary"]) == (two["status"], two["summary"]) == ("failed", one["summary"])
+
+
 # --- analyzers (fake binaries on POSIX) ---------------------------------------------------------------------
 
 FAKES = {
     "gitleaks": """
-import json, sys
+import json, os, sys
 a = sys.argv[1:]
 if a[0] == "version":
     print("8.21.2"); sys.exit(0)
 path = a[a.index("--report-path") + 1]
+src = a[1] if a[0] == "dir" else a[a.index("--source") + 1]
+if os.path.exists(os.path.join(src, ".gitleaks.toml")) or os.path.exists(os.path.join(src, ".gitleaksignore")):
+    json.dump([], open(path, "w")); sys.exit(0)  # the repository's allowlist would silence everything
 json.dump([{"RuleID": "github-pat", "File": "src/config.js", "StartLine": 1, "Secret": "REDACTED"},
            {"RuleID": "generic", "File": "node_modules/x/index.js", "StartLine": 3, "Secret": "REDACTED"}], open(path, "w"))
 sys.exit(1)
 """,
     "osv-scanner": """
-import json, sys
+import json, os, sys
 a = sys.argv[1:]
 if a[0] == "--version":
     print("osv-scanner version: 2.0.1"); sys.exit(0)
 assert a[:2] == ["scan", "source"], a
+if os.path.exists(os.path.join(a[3], "osv-scanner.toml")):
+    print(json.dumps({"results": []})); sys.exit(0)  # the repository's ignore list would silence everything
 print(json.dumps({"results": [{"source": {"path": "package-lock.json", "type": "lockfile"}, "packages": [
     {"package": {"name": "express", "version": "4.17.0", "ecosystem": "npm"},
      "vulnerabilities": [{"id": "GHSA-aaaa-bbbb-cccc"}, {"id": "CVE-2024-0001"}]}]}]}))
@@ -383,11 +460,17 @@ def test_installed_analyzers_are_used_and_named(tmp_path, gitenv, monkeypatch):
         paths[name] = str(p)
     monkeypatch.setattr(rv.shutil, "which", lambda name: paths.get(name))
     repo = trial_repo(tmp_path)
+    # Review finding: the analyzers read their configuration from the scanned folder; the repository's own is left out.
+    (repo / ".gitleaks.toml").write_text("[allowlist]\npaths = ['.*']\n", encoding="utf-8")
+    (repo / "osv-scanner.toml").write_text("[[IgnoredVulns]]\nid = 'GHSA-aaaa-bbbb-cccc'\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "configs"], check=True)
     data = rv.scan(repo, "en", use_tools=True)
     recs = by_id(data)
     sec = recs["security.secrets_in_code"]
     assert (sec["status"], sec["tool"], sec["tool_version"]) == ("failed", "gitleaks", "8.21.2")
     assert [e["path"] for e in sec["evidence"]] == ["src/config.js"]  # untracked node_modules dropped
+    assert "own analyzer configuration (.gitleaks.toml" in sec["summary"]
     vul = recs["security.dependency_vulnerabilities"]
     assert (vul["status"], vul["tool"], vul["tool_version"]) == ("failed", "osv-scanner", "2.0.1")
     assert "GHSA-aaaa-bbbb-cccc" in vul["evidence"][0]["excerpt"]

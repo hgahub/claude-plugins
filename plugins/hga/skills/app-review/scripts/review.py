@@ -19,11 +19,14 @@ It installs and downloads nothing.
 `run` runs one command the user approved, in the repository, and prints its evidence item (exit code, duration and
 the output's tail, secrets masked) as JSON. It runs only a command `commands` lists, unless `--other` says the user
 named it themself; and it always refuses a command that starts the application (`npm start`, a dev server, an HTTP
-server, `docker compose up`, …): the review never starts the app.
+server, `docker compose up`, …): the review never starts the app. A listed command runs as listed; at its timeout
+the command and every process it started are stopped.
 
 `scan` decides the catalog's `script` checks from the tracked files and git history, and its `tool` checks with the
 installed analyzers (an absent analyzer makes its checks `not_assessed`, with an install hint). It reads the
-repository as data. Its output is an intermediate file, not a report.
+repository as data: only tracked regular files (no symbolic link out of the checkout), and the analyzers scan a copy
+of them without the repository's own analyzer configuration. Its output is an intermediate file, not a report;
+`assemble` writes nothing into the repository either.
 
 `assemble` merges the scan with the agent's records (`{"checks": [...]}`: `check_id`, `status`, `summary`,
 `evidence`, `confidence`, `reason`, `fix`, …) into a report: the catalog gives each record its dimension, title,
@@ -48,6 +51,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -180,7 +184,8 @@ def tracked(repo: Path) -> list[str]:
 def read_text(repo: Path, rel: str) -> Optional[str]:
     path = repo / rel
     try:
-        if not path.is_file() or path.stat().st_size > MAX_TEXT_BYTES:
+        # A tracked symbolic link can point anywhere on the host: the review reads only the repository's own files.
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_TEXT_BYTES:
             return None
         data = path.read_bytes()
     except OSError:
@@ -365,12 +370,35 @@ AGENT_PHRASES = [
 ]
 
 
+def paragraphs(text: str):
+    """(first line number, line numbers, the paragraph's lines joined by spaces): a phrase wrapped over lines is found too."""
+    block: list[tuple[int, str]] = []
+    for n, line in enumerate(text.splitlines() + [""], 1):
+        if line.strip():
+            block.append((n, line))
+            continue
+        if block:
+            starts, joined, pos = [], [], 0
+            for _n, ln in block:
+                starts.append(pos)
+                joined.append(ln.strip())
+                pos += len(ln.strip()) + 1
+            yield [b[0] for b in block], starts, " ".join(joined), [b[1] for b in block]
+            block = []
+
+
 def check_agent_instructions(ctx: dict, c: dict) -> dict:
     hits = []
     for rel, text in ctx["texts"]:
-        for n, line in enumerate(text.splitlines(), 1):
-            if any(rx.search(line) for rx in AGENT_PHRASES):
-                hits.append(ev_file(rel, n, line[:160]))
+        for numbers, starts, joined, lines in paragraphs(text):
+            seen = set()
+            for rx in AGENT_PHRASES:
+                for m in rx.finditer(joined):
+                    i = max(k for k, s in enumerate(starts) if s <= m.start())
+                    if i not in seen:
+                        seen.add(i)
+                        hits.append(ev_file(rel, numbers[i], lines[i][:160]))
+    hits.sort(key=lambda e: (e["path"], e["line"]))
     if hits:
         nfiles = len({h["path"] for h in hits})
         return record(c, "failed", f"{len(hits)} line(s) in {nfiles} file(s) address an AI agent or reviewer and "
@@ -553,9 +581,10 @@ def check_recent(ctx: dict, c: dict) -> dict:
     age = (review - when).days
     ev = ev_listing(f"reviewed commit date {when.date().isoformat()}; review date {review.date().isoformat()}",
                     "git log -1 --format=%ct HEAD")
+    # The summary names the commit's date only, so that runs on the same commit on different days agree (`repeat`).
     if age <= 365:
-        return record(c, "ok", f"The reviewed commit is {max(age, 0)} day(s) old.", [ev])
-    return record(c, "failed", f"The reviewed commit is {age} days old.", [ev])
+        return record(c, "ok", f"The reviewed commit ({when.date().isoformat()}) is less than 12 months old.", [ev])
+    return record(c, "failed", f"The reviewed commit ({when.date().isoformat()}) is more than 12 months old.", [ev])
 
 
 BOT = re.compile(r"\[bot\]|^(?:noreply|no-reply|actions@github|.*bot@)", re.I)
@@ -709,6 +738,33 @@ def _major(version: str) -> int:
     return int(m.group(1)) if m else 0
 
 
+# The analyzers read these from the scanned folder; a reviewed repository must not choose its own rules.
+ANALYZER_CONFIGS = {".gitleaks.toml", ".gitleaksignore", ".betterleaks.toml", ".betterleaksignore", "osv-scanner.toml",
+                    ".osv-scanner.toml", ".syft.yaml", ".syft.yml", ".syft/config.yaml"}
+
+
+def tracked_copy(repo: Path, files: list[str], dest: Path) -> list[str]:
+    """Copies the tracked regular files into dest for the analyzers (no symbolic link, no untracked file, none of the
+    analyzers' own configuration files); returns the configuration files left out."""
+    left_out = []
+    for rel in files:
+        src = repo / rel
+        if base(rel) in ANALYZER_CONFIGS or rel in ANALYZER_CONFIGS:
+            left_out.append(rel)
+            continue
+        if src.is_symlink() or not src.is_file():
+            continue
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, target)
+    return left_out
+
+
+def config_note(ctx: dict) -> str:
+    left = ctx.get("left_out") or []
+    return (f" The repository's own analyzer configuration ({', '.join(left[:3])}) was not used.") if left else ""
+
+
 def not_installed(c: dict, cat: dict) -> dict:
     hints = "; ".join(f"{t}: {cat['analyzers'][t]['install']}" for t in c["tools"])
     names = " or ".join(c["tools"])
@@ -729,7 +785,8 @@ def scan_secrets(ctx: dict, c: dict, tools: dict, cat: dict) -> dict:
     ver = tools[tool]["version"]
     with tempfile.TemporaryDirectory() as tmp:
         report = Path(tmp) / "leaks.json"
-        variants = [["dir", str(ctx["repo"])], ["detect", "--no-git", "--source", str(ctx["repo"])]]
+        root = ctx["scan_root"]
+        variants = [["dir", str(root)], ["detect", "--no-git", "--source", str(root)]]
         for args in variants:
             cmd = [tools[tool]["path"], *args, "--redact", "--no-banner", "--report-format", "json",
                    "--report-path", str(report)]
@@ -748,7 +805,8 @@ def scan_secrets(ctx: dict, c: dict, tools: dict, cat: dict) -> dict:
     for leak in leaks if isinstance(leaks, list) else []:
         rel = str(leak.get("File", ""))
         try:
-            rel = Path(rel).resolve().relative_to(ctx["repo"]).as_posix() if Path(rel).is_absolute() else rel.replace("\\", "/")
+            rel = Path(rel).resolve().relative_to(ctx["scan_root"]).as_posix() if Path(rel).is_absolute() \
+                else rel.replace("\\", "/")
         except ValueError:
             continue
         rel = rel[2:] if rel.startswith("./") else rel
@@ -758,10 +816,11 @@ def scan_secrets(ctx: dict, c: dict, tools: dict, cat: dict) -> dict:
     hits.sort(key=lambda e: (e["path"], e["line"]))
     if hits:
         return record(c, "failed", f"{tool} reports {len(hits)} secret(s) in {len({h['path'] for h in hits})} "
-                      "tracked file(s); the values are not copied.", hits, tool=tool, tool_version=ver)
+                      "tracked file(s); the values are not copied." + config_note(ctx), hits, tool=tool, tool_version=ver)
     ev = {"kind": "command", "command": shown, "exit_code": code, "duration_s": round(secs, 1),
           "output": "no secret in the tracked files"}
-    return record(c, "ok", f"{tool} reports no secret in the tracked files.", [ev], tool=tool, tool_version=ver)
+    return record(c, "ok", f"{tool} reports no secret in the tracked files." + config_note(ctx), [ev], tool=tool,
+                  tool_version=ver)
 
 
 def scan_vulns(ctx: dict, c: dict, tools: dict, cat: dict) -> dict:
@@ -769,8 +828,9 @@ def scan_vulns(ctx: dict, c: dict, tools: dict, cat: dict) -> dict:
     if not tools[tool]["installed"]:
         return not_installed(c, cat)
     ver = tools[tool]["version"]
-    args = ["scan", "source", "-r", str(ctx["repo"]), "--format", "json"] if _major(ver) >= 2 else \
-        ["--format", "json", "-r", str(ctx["repo"])]
+    root = ctx["scan_root"]
+    args = ["scan", "source", "-r", str(root), "--format", "json"] if _major(ver) >= 2 else \
+        ["--format", "json", "-r", str(root)]
     shown = "osv-scanner " + ("scan source -r . --format json" if _major(ver) >= 2 else "--format json -r .")
     code, so, se, secs = run_capture([tools[tool]["path"], *args])
     if code == 128 or "no package sources found" in se.lower():
@@ -786,7 +846,7 @@ def scan_vulns(ctx: dict, c: dict, tools: dict, cat: dict) -> dict:
     for res in data.get("results") or []:
         src = str((res.get("source") or {}).get("path", ""))
         try:
-            rel = Path(src).resolve().relative_to(ctx["repo"]).as_posix() if Path(src).is_absolute() else src
+            rel = Path(src).resolve().relative_to(root).as_posix() if Path(src).is_absolute() else src
         except ValueError:
             rel = src
         lines = []
@@ -801,12 +861,13 @@ def scan_vulns(ctx: dict, c: dict, tools: dict, cat: dict) -> dict:
         if lines and rel:
             hits.append(ev_file(rel, 1, "; ".join(lines[:10])))
     if npkg:
-        return record(c, "failed", f"OSV-Scanner reports {len(ids)} known vulnerability(ies) in {npkg} package(s).",
+        return record(c, "failed", f"OSV-Scanner reports {len(ids)} known vulnerability(ies) in {npkg} package(s)."
+                      + config_note(ctx),
                       hits or [{"kind": "command", "command": shown, "exit_code": code, "duration_s": round(secs, 1)}],
                       tool=tool, tool_version=ver)
     ev = {"kind": "command", "command": shown, "exit_code": code, "duration_s": round(secs, 1),
           "output": "no known vulnerability"}
-    return record(c, "ok", "OSV-Scanner reports no known vulnerability in the dependencies.", [ev],
+    return record(c, "ok", "OSV-Scanner reports no known vulnerability in the dependencies." + config_note(ctx), [ev],
                   tool=tool, tool_version=ver)
 
 
@@ -815,7 +876,8 @@ def scan_sbom(ctx: dict, c: dict, tools: dict, cat: dict) -> dict:
     if not tools[tool]["installed"]:
         return not_installed(c, cat)
     ver = tools[tool]["version"]
-    args = ["scan", f"dir:{ctx['repo']}", "-o", "syft-json"] if _major(ver) >= 1 else [f"dir:{ctx['repo']}", "-o", "json"]
+    root = ctx["scan_root"]
+    args = ["scan", f"dir:{root}", "-o", "syft-json"] if _major(ver) >= 1 else [f"dir:{root}", "-o", "json"]
     shown = "syft " + ("scan dir:. -o syft-json" if _major(ver) >= 1 else "dir:. -o json")
     code, so, se, secs = run_capture([tools[tool]["path"], *args])
     if code != 0:
@@ -849,12 +911,18 @@ def scan(repo: Path, language: str, use_tools: bool = True) -> dict:
     ctx = {"repo": repo, "files": files, "texts": texts, "sources": sources(files), "date": date}
     tools = detect_tools(cat) if use_tools else {n: {"installed": False, **{k: s[k] for k in ("purpose", "install", "network")}}
                                                 for n, s in cat["analyzers"].items()}
-    checks = []
-    for c in cat["checks"]:
-        if c["decided_by"] == "script":
-            checks.append(SCRIPT_CHECKS[c["check_id"]](ctx, c))
-        elif c["decided_by"] == "tool":
-            checks.append(TOOL_CHECKS[c["check_id"]](ctx, c, tools, cat))
+    done = {c["check_id"]: SCRIPT_CHECKS[c["check_id"]](ctx, c) for c in cat["checks"] if c["decided_by"] == "script"}
+    tool_checks = [c for c in cat["checks"] if c["decided_by"] == "tool"]
+    with tempfile.TemporaryDirectory() as tmp:
+        if any(t["installed"] for t in tools.values()):
+            # The analyzers scan a copy of the tracked files: nothing untracked, no link out of the checkout, and
+            # none of the repository's own analyzer configuration.
+            ctx["scan_root"] = Path(tmp).resolve() / "tracked"
+            ctx["scan_root"].mkdir()
+            ctx["left_out"] = tracked_copy(repo, files, ctx["scan_root"])
+        for c in tool_checks:
+            done[c["check_id"]] = TOOL_CHECKS[c["check_id"]](ctx, c, tools, cat)
+    checks = [done[c["check_id"]] for c in cat["checks"] if c["check_id"] in done]
     dirty = [ln[3:] for ln in git(repo, "status", "--porcelain", "--untracked-files=no").splitlines() if ln.strip()]
     return {
         "scan": 1,
@@ -862,6 +930,7 @@ def scan(repo: Path, language: str, use_tools: bool = True) -> dict:
                    "date": date, "repository": repo_name(repo), "language": language},
         "tools": {n: {k: v for k, v in t.items() if k != "path"} for n, t in tools.items()},
         "dirty": dirty,
+        "root": str(repo),
         "tracked_files": len(files),
         "checks": mask_all(checks),
     }
@@ -926,7 +995,7 @@ def list_commands(repo: Path) -> list[dict]:
         add("test", "go test ./...", "go.mod")
         add("build", "go build ./...", "go.mod")
         if any(f.endswith("_test.go") and re.search(r"^func Benchmark", read_text(repo, f) or "", re.M) for f in files):
-            add("bench", "go test -run '^$' -bench . ./...", "go.mod")
+            add("bench", 'go test -run "^$" -bench . ./...', "go.mod")  # quoted for sh and cmd.exe alike
     if "pom.xml" in files:
         add("test", "mvn -B test", "pom.xml")
         add("build", "mvn -B -DskipTests package", "pom.xml")
@@ -941,28 +1010,61 @@ def list_commands(repo: Path) -> list[dict]:
     return out
 
 
+def _words(command: str) -> list[str]:
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return [command]
+
+
+def _kill_tree(p: subprocess.Popen) -> None:
+    """Stops the command and every process it started (the shell alone would leave its children running)."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+        else:
+            os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        p.kill()
+    except OSError:
+        pass
+
+
 def run_command(repo: Path, words: list[str], timeout: int, other: bool = False) -> dict:
-    if len(words) == 1:
-        command = words[0]
-    elif os.name == "nt":
-        command = subprocess.list2cmdline(words)
-    else:
-        command = " ".join(shlex.quote(w) for w in words)
+    asked = _words(words[0]) if len(words) == 1 else list(words)
+    listed = [c["command"] for c in list_commands(repo)]
+    # A listed command runs as listed (its text is quoted for every shell); compared word by word, not by quoting.
+    command = next((c for c in listed if _words(c) == asked), None)
+    if command is None:
+        if len(words) == 1:
+            command = words[0]
+        elif os.name == "nt":
+            command = subprocess.list2cmdline(words)
+        else:
+            command = " ".join(shlex.quote(w) for w in words)
     if START_APP.search(command):
         raise UsageError(f"refused: `{command}` would start the application; the review never starts the app")
-    listed = [c["command"] for c in list_commands(repo)]
     if not other and command not in listed:
         raise UsageError(f"refused: `{command}` is not one of the repository's listed commands "
                          f"({', '.join(listed) or 'none'}); a command the user named themself needs --other")
+    group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
     start = time.monotonic()
+    p = subprocess.Popen(command, shell=True, cwd=str(repo), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, **group)
     try:
-        p = subprocess.run(command, shell=True, cwd=str(repo), capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
-        code, output = p.returncode, (p.stdout or "") + (p.stderr or "")
-    except subprocess.TimeoutExpired as e:
-        code = 124
-        output = ((e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")) \
-            + f"\n(timed out after {timeout} s)"
+        raw, _ = p.communicate(timeout=timeout)
+        code = p.returncode
+        note = ""
+    except subprocess.TimeoutExpired:
+        _kill_tree(p)
+        try:
+            raw, _ = p.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            raw = b""
+        code, note = 124, f"\n(timed out after {timeout} s; the command and its child processes were stopped)"
+    output = (raw or b"").decode("utf-8", "replace") + note
     tail = "\n".join(output.strip().splitlines()[-30:])[-2000:]
     return {"kind": "command", "command": mask(command), "exit_code": code,
             "duration_s": round(time.monotonic() - start, 1), "output": mask(tail)}
@@ -1208,7 +1310,11 @@ def main(argv: Optional[list] = None) -> int:
             if isinstance(agent, dict):
                 agent = agent.get("checks", [])
             report, errs, filled = assemble(scan_data, agent if isinstance(agent, list) else [], a.language)
-            out = Path(a.output)
+            out = Path(a.output).resolve()
+            root = Path(scan_data["root"]).resolve() if scan_data.get("root") else None
+            if root and (out == root or root in out.parents):
+                raise UsageError("write the assembled report outside the repository; `publish` puts it into "
+                                 f"{OUT_DIR}/")
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             for e in errs:
