@@ -374,6 +374,28 @@ def test_a_timeout_stops_the_command_and_its_children(tmp_path, gitenv):
     assert not marker.exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="SIGTERM to a console process")
+def test_stopping_review_py_stops_the_command_too(tmp_path, gitenv):
+    # Review round 2: the command runs in its own process group, so it must not outlive a stopped review.py.
+    import signal
+    import time
+    repo = make_repo(tmp_path / "r", APP)
+    marker = tmp_path / "child-finished"
+    child = tmp_path / "child.py"
+    child.write_text(f"import time\ntime.sleep(4)\nopen({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+    parent = tmp_path / "parent.py"
+    parent.write_text("import subprocess, sys, time\n"
+                      f"subprocess.Popen([sys.executable, {str(child)!r}])\ntime.sleep(60)\n", encoding="utf-8")
+    proc = subprocess.Popen([sys.executable, str(REVIEW), "run", str(repo), "--other", "--", sys.executable, str(parent)],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    time.sleep(1.5)
+    proc.send_signal(signal.SIGTERM)
+    proc.communicate(timeout=20)
+    assert proc.returncode != 0
+    time.sleep(4)
+    assert not marker.exists()
+
+
 def test_tracked_links_out_of_the_checkout_are_not_read(tmp_path, gitenv):
     # Review finding: a tracked symbolic link made the scan read (and quote) a file of the host.
     outside = tmp_path / "host-secret.txt"
@@ -474,6 +496,7 @@ def test_installed_analyzers_are_used_and_named(tmp_path, gitenv, monkeypatch):
     vul = recs["security.dependency_vulnerabilities"]
     assert (vul["status"], vul["tool"], vul["tool_version"]) == ("failed", "osv-scanner", "2.0.1")
     assert "GHSA-aaaa-bbbb-cccc" in vul["evidence"][0]["excerpt"]
+    assert "osv-scanner.toml" not in sec["summary"] and "osv-scanner.toml" in vul["summary"]
     sbom = recs["architecture.components_inventory"]
     assert (sbom["status"], sbom["tool_version"]) == ("ok", "1.18.1") and "2 component" in sbom["summary"]
     assert data["tools"]["betterleaks"]["installed"] is False

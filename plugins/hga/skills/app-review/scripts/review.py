@@ -760,8 +760,12 @@ def tracked_copy(repo: Path, files: list[str], dest: Path) -> list[str]:
     return left_out
 
 
-def config_note(ctx: dict) -> str:
-    left = ctx.get("left_out") or []
+ANALYZER_CONFIG_OF = {"gitleaks": ("gitleaks",), "betterleaks": ("betterleaks", "gitleaks"), "osv-scanner": ("osv-scanner",),
+                      "syft": ("syft",)}
+
+
+def config_note(ctx: dict, tool: str) -> str:
+    left = [f for f in ctx.get("left_out") or [] if any(k in f for k in ANALYZER_CONFIG_OF.get(tool, (tool,)))]
     return (f" The repository's own analyzer configuration ({', '.join(left[:3])}) was not used.") if left else ""
 
 
@@ -816,10 +820,10 @@ def scan_secrets(ctx: dict, c: dict, tools: dict, cat: dict) -> dict:
     hits.sort(key=lambda e: (e["path"], e["line"]))
     if hits:
         return record(c, "failed", f"{tool} reports {len(hits)} secret(s) in {len({h['path'] for h in hits})} "
-                      "tracked file(s); the values are not copied." + config_note(ctx), hits, tool=tool, tool_version=ver)
+                      "tracked file(s); the values are not copied." + config_note(ctx, tool), hits, tool=tool, tool_version=ver)
     ev = {"kind": "command", "command": shown, "exit_code": code, "duration_s": round(secs, 1),
           "output": "no secret in the tracked files"}
-    return record(c, "ok", f"{tool} reports no secret in the tracked files." + config_note(ctx), [ev], tool=tool,
+    return record(c, "ok", f"{tool} reports no secret in the tracked files." + config_note(ctx, tool), [ev], tool=tool,
                   tool_version=ver)
 
 
@@ -862,12 +866,12 @@ def scan_vulns(ctx: dict, c: dict, tools: dict, cat: dict) -> dict:
             hits.append(ev_file(rel, 1, "; ".join(lines[:10])))
     if npkg:
         return record(c, "failed", f"OSV-Scanner reports {len(ids)} known vulnerability(ies) in {npkg} package(s)."
-                      + config_note(ctx),
+                      + config_note(ctx, tool),
                       hits or [{"kind": "command", "command": shown, "exit_code": code, "duration_s": round(secs, 1)}],
                       tool=tool, tool_version=ver)
     ev = {"kind": "command", "command": shown, "exit_code": code, "duration_s": round(secs, 1),
           "output": "no known vulnerability"}
-    return record(c, "ok", "OSV-Scanner reports no known vulnerability in the dependencies." + config_note(ctx), [ev],
+    return record(c, "ok", "OSV-Scanner reports no known vulnerability in the dependencies." + config_note(ctx, tool), [ev],
                   tool=tool, tool_version=ver)
 
 
@@ -1064,6 +1068,11 @@ def run_command(repo: Path, words: list[str], timeout: int, other: bool = False)
         except subprocess.TimeoutExpired:
             raw = b""
         code, note = 124, f"\n(timed out after {timeout} s; the command and its child processes were stopped)"
+    except BaseException:
+        # Interrupted (Ctrl+C, or the host stopping review.py — `main` turns SIGTERM into SystemExit): the command
+        # runs in its own process group, so it would outlive review.py unless it is stopped here.
+        _kill_tree(p)
+        raise
     output = (raw or b"").decode("utf-8", "replace") + note
     tail = "\n".join(output.strip().splitlines()[-30:])[-2000:]
     return {"kind": "command", "command": mask(command), "exit_code": code,
@@ -1290,6 +1299,9 @@ def main(argv: Optional[list] = None) -> int:
         if a.cmd == "run":
             if not a.words:
                 raise UsageError("run: give the command after --")
+            for name in ("SIGTERM", "SIGHUP"):
+                if hasattr(signal, name):
+                    signal.signal(getattr(signal, name), lambda signum, frame: sys.exit(128 + signum))
             print(json.dumps(run_command(repo_root(a.repo), a.words, a.timeout, a.other), ensure_ascii=False, indent=2))
             return 0
         if a.cmd == "scan":
