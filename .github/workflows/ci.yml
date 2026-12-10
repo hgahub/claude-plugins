@@ -30,7 +30,9 @@ jobs:
       fail-fast: false
       matrix:
         # ubuntu is pinned: ubuntu-latest is 26.04 now, and setup-python has no Python 3.9 build for it.
-        os: [ubuntu-24.04, macos-latest, windows-latest]
+        # No macOS: GitHub's hosted macOS runners often go unassigned for lack of capacity, and the
+        # cancelled jobs blocked releases. The scripts have no macOS-specific code path.
+        os: [ubuntu-24.04, windows-latest]
         # The supported floor (macOS ships 3.9 as /usr/bin/python3) and the latest stable release.
         python: ["3.9", "3.15"]
     steps:
