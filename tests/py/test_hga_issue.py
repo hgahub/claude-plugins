@@ -1165,6 +1165,11 @@ def test_metrics_start_marker_is_replaced_by_the_record(hga, tmp_path, monkeypat
     assert "already exists" in capsys.readouterr().err
     assert json.loads(open(path, encoding="utf-8").read())["stage"] == "recorded"
     assert len(list((tmp_path / "kb" / "metrics").rglob("*.json"))) == 1
+    # #124: the same with a record that starts with a BOM (validate_kb.py accepts one)
+    Path(path).write_bytes(b"\xef\xbb\xbf" + Path(path).read_bytes())
+    assert hga.main(["metrics-start", "acme/web-app", "18"]) == 0
+    assert "already exists" in capsys.readouterr().err
+    assert json.loads(Path(path).read_text(encoding="utf-8-sig"))["stage"] == "recorded"
 
 
 def test_metrics_start_needs_the_state_file(hga, tmp_path, monkeypatch, capsys):

@@ -1406,7 +1406,7 @@ def cmd_metrics_start(a) -> int:
     state, kdir, sessions = loaded
     out = record_path(kdir, a.repo, a.num, state)
     try:
-        existing = json.loads(out.read_text(encoding="utf-8"))
+        existing = json.loads(out.read_text(encoding="utf-8-sig"))  # a BOM reads like none, as in validate_kb.py (#124)
     except (OSError, ValueError):
         existing = None
     if isinstance(existing, dict) and existing.get("stage") != "started":
