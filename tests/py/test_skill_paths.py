@@ -9,6 +9,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / "plugins" / "hga"
 PLANNING = ("init", "knowledge", "intent", "new-issue", "triage")
+# The skills that run on any host: the planning chain, and app-review (#120).
+HOST_NEUTRAL = PLANNING + ("app-review",)
 VAR = "${CLAUDE_PLUGIN_ROOT}"
 PATH = r"[A-Za-z0-9_./-]+"
 
@@ -29,7 +31,7 @@ def named_paths(skill):
     return sorted({p.rstrip(".") for p in paths})
 
 
-@pytest.mark.parametrize("skill", PLANNING)
+@pytest.mark.parametrize("skill", HOST_NEUTRAL)
 def test_every_named_script_path_exists(skill):
     paths = named_paths(skill)
     assert paths, f"{skill} names no bundled path"
@@ -37,7 +39,7 @@ def test_every_named_script_path_exists(skill):
     assert not missing, f"{skill}/SKILL.md names paths that are not in plugins/hga: {missing}"
 
 
-@pytest.mark.parametrize("skill", PLANNING)
+@pytest.mark.parametrize("skill", HOST_NEUTRAL)
 def test_every_named_script_file_is_bundled(skill):
     bundled = {p.name for p in (PLUGIN / "skills").glob("*/scripts/*.py")}
     named = set(re.findall(r"\b([a-z_]+\.py)\b", text(skill)))
@@ -53,7 +55,7 @@ def test_skills_reach_sibling_scripts():
     assert "skills/intent/scripts/intent_check.py" in named_paths("new-issue")
 
 
-@pytest.mark.parametrize("skill", PLANNING)
+@pytest.mark.parametrize("skill", HOST_NEUTRAL)
 def test_skill_text_is_host_neutral(skill):
     body = text(skill)
     # Codex does not expand the variable: the text says where the root is, and the layout agrees with it ...
@@ -72,6 +74,43 @@ def test_skill_text_is_host_neutral(skill):
 @pytest.mark.parametrize("skill", ("issue", "dashboard"))
 def test_claude_only_skills_say_so(skill):
     assert "**Claude Code only.**" in text(skill).split("\n## ", 1)[0]
+
+
+def test_app_review_reaches_its_engine_and_the_handoff_check():
+    paths = named_paths("app-review")
+    for p in ("skills/app-review/scripts/review.py", "skills/app-review/scripts/app_review.py",
+              "skills/app-review/assets/checks.json", "skills/issue/scripts/hga_issue.py"):
+        assert p in paths, p
+
+
+def skills():
+    return sorted(p.parent.name for p in (PLUGIN / "skills").glob("*/SKILL.md"))
+
+
+@pytest.mark.parametrize("doc", ["README.md", "plugins/hga/README.md", "plugins/hga/skills/init/templates/guide.md"])
+def test_every_skill_is_documented(doc):
+    body = (ROOT / doc).read_text(encoding="utf-8")
+    missing = [s for s in skills() if f"/hga:{s}" not in body]
+    assert not missing, f"{doc} does not name {missing}"
+
+
+def test_quickstart_names_the_app_review():
+    # The quickstart walks the main path and leaves some skills to the README; app-review is a separate entry point.
+    assert "/hga:app-review" in (ROOT / "docs" / "quickstart.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("manifest", [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"])
+def test_every_skill_is_in_the_manifest_description(manifest):
+    desc = json.loads((PLUGIN / manifest).read_text(encoding="utf-8"))["description"]
+    missing = [s for s in skills() if f"hga:{s}" not in desc]
+    assert not missing, f"{manifest} does not name {missing}"
+
+
+def test_marketplace_description_follows_the_plugin_manifest():
+    market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+    claude = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    entry = next(p for p in market["plugins"] if p["name"] == "hga")
+    assert entry["description"] == claude["description"]
 
 
 def test_codex_manifest_switches_off_the_claude_hooks():

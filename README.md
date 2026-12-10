@@ -1,7 +1,7 @@
 # hga-plugins
 
 Claude Code plugins by [hgahub](https://github.com/hgahub), in one plugin marketplace (`hga-plugins`). The planning
-skills also run under Codex ([Codex](#codex)).
+skills and the app review also run under Codex ([Codex](#codex)).
 
 > The panes are experimental: they use Claude Code's mod API, which is in early access and may change between
 > releases, and the plugin's [versioning](plugins/hga/README.md#versioning-and-stability) does not cover them. Checked
@@ -24,8 +24,8 @@ Installed it under the old name, `hgahub/claude-plugins`? It keeps updating: Git
 
 ### Codex
 
-The planning chain (`hga:init`, `hga:knowledge`, `hga:intent`, `hga:new-issue`, `hga:triage` A–C) installs into
-the Codex CLI from the same repository and branch:
+The planning chain (`hga:init`, `hga:knowledge`, `hga:intent`, `hga:new-issue`, `hga:triage` A–C) and
+`hga:app-review` install into the Codex CLI from the same repository and branch:
 
 ```
 codex plugin marketplace add hgahub/hga-plugins --ref stable
@@ -51,7 +51,7 @@ and run it on a small issue in your own repository.
 
 Takes GitHub issues from intent and triage to a reviewed pull request, with a shared, evidence-based knowledge base.
 
-The groups below describe each skill's primary role. All seven skills can be invoked by either the user or
+The groups below describe each skill's primary role. All eight skills can be invoked by either the user or
 Claude; the grouping does not restrict invocation.
 
 #### User-invoked
@@ -67,7 +67,10 @@ Entry points for setting up the plugin, starting work and inspecting results.
 - [`/hga:issue`](plugins/hga/skills/issue/SKILL.md) — takes an issue through implementation, tests, PR,
   review, cleanup and a measured report; also launched by triage;
 - [`/hga:dashboard`](plugins/hga/skills/dashboard/SKILL.md) — creates or refreshes a dashboard of issue
-  run metrics, including lead time, tokens, estimated API cost and review rounds.
+  run metrics, including lead time, tokens, estimated API cost and review rounds;
+- [`/hga:app-review`](plugins/hga/skills/app-review/SKILL.md) — reviews a checkout of your own application on
+  eleven dimensions, with evidence, into an interactive report in its `.hga/app-review/` folder, and hands the
+  critical findings to `/hga:intent`; no hga setup needed.
 
 #### Model-invoked
 

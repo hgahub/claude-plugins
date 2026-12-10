@@ -37,7 +37,7 @@ codex plugin add hga@hga-plugins
 Then ask Codex for the quick setup: "Use hga:init quick." Codex has no slash commands for skills: call one by name
 in plain text ("Use hga:init quick.") or pick it from the `$` skill list (`$hga:init`); `/hga:init` answers
 "Unrecognized command". From there `hga:intent`, `hga:new-issue` and `hga:triage` (assess, finalize, next) work as
-under Claude Code, sharing the same configuration and knowledge base.
+under Claude Code, sharing the same configuration and knowledge base. `hga:app-review` runs there too.
 
 ## 2. Pick a repository and file a small issue
 
@@ -115,4 +115,7 @@ figures from your own runs.
 ## Next
 
 - Let `/hga:intent` turn a few sentences into an issue, then `/hga:triage` to prepare it.
+- Run `/hga:app-review` in one of your application's checkouts: an evidence-backed report on eleven dimensions in
+  its `.hga/app-review/` folder, with fix suggestions; hand its critical findings to `/hga:intent`. It needs no
+  setup, and it asks before running the repository's commands or searching the web.
 - The full README: [plugins/hga/README.md](../plugins/hga/README.md).
