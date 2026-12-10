@@ -15,6 +15,15 @@ def page(path: Path, title: str, body: str = "", verified="2026-10-01", status="
     )
 
 
+BOM = b"\xef\xbb\xbf"
+
+
+def with_bom(path: Path) -> Path:
+    """Prepends a UTF-8 byte order mark, as Windows PowerShell 5.1 and Codex on Windows write it (#124)."""
+    path.write_bytes(BOM + path.read_bytes())
+    return path
+
+
 def test_fresh_scaffold_is_valid(tmp_path):
     kb = tmp_path / "kb"
     assert scaffold.main([str(kb)]) == 0
@@ -195,6 +204,33 @@ def test_broken_metrics_records_are_errors(tmp_path):
     assert "metrics/acme/web-app/2-a.json:1: a metrics record needs an integer `schema`" in text
     assert "metrics/acme/web-app/3-a.json:2: looks like a secret (GitHub token)" in text
     assert len(errors) == 3 and warnings == []
+
+
+def test_a_page_with_a_bom_reads_like_one_without(tmp_path, capsys):
+    # #124: a leading BOM hid the frontmatter (`missing frontmatter`) and broke the record's JSON
+    page(tmp_path / "notes" / "web-app-7-bom.md", "web-app #7: bom", "See [[web-app-8-plain]].")
+    with_bom(tmp_path / "notes" / "web-app-7-bom.md")
+    page(tmp_path / "notes" / "web-app-8-plain.md", "web-app #8: plain")
+    rec = tmp_path / "metrics" / "acme" / "web-app" / "7-20261210T080000Z.json"
+    rec.parent.mkdir(parents=True)
+    rec.write_bytes(BOM + b'{"schema": 1}\n')
+    assert validate.check(tmp_path, validate.date(2026, 10, 15)) == ([], [])
+    assert validate.main([str(tmp_path)]) == 0
+    assert "2 page(s) · 1 metrics record(s) · 0 error(s)" in capsys.readouterr().out
+
+
+def test_the_map_keeps_the_frontmatter_of_a_note_with_a_bom(tmp_path):
+    # #124: the row showed the file stem and `—` for verified_at and status
+    page(tmp_path / "apps" / "web-app.md", "web-app")
+    with_bom(tmp_path / "apps" / "web-app.md")
+    page(tmp_path / "notes" / "web-app-7-bom.md", "web-app #7: bom", verified="2026-12-09", status="partially_verified")
+    with_bom(tmp_path / "notes" / "web-app-7-bom.md")
+    assert build_map.main([str(tmp_path)]) == 0
+    web = (tmp_path / "map" / "web-app.md").read_text(encoding="utf-8")
+    row = next(ln for ln in web.splitlines() if ln.startswith("| [[web-app-7-bom]]"))
+    assert row.startswith("| [[web-app-7-bom]] web-app #7: bom | 2026-12-09 | partially_verified | #7 |"), row
+    # the script itself still writes no BOM
+    assert not (tmp_path / "map" / "web-app.md").read_bytes().startswith(BOM)
 
 
 def test_default_root_stops_on_a_malformed_project_file(tmp_path, monkeypatch):

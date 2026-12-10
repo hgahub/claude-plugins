@@ -20,6 +20,20 @@ def test_exit_codes_and_json(tmp_path, capsys):
     assert ichk.main([]) == 64
 
 
+def test_a_bom_gives_the_same_verdict(tmp_path, capsys):
+    # #124: a leading BOM hid `# Intent:` and gave a false E_NO_TITLE (BLOCK)
+    plain, bom = tmp_path / "plain.md", tmp_path / "bom.md"
+    for text in (ichk.SAMPLE, ichk.SAMPLE.replace(" (edge case)", ""), "# Intent: x\n\n## Problem\nTBD\n"):
+        plain.write_text(text, encoding="utf-8")
+        bom.write_bytes(b"\xef\xbb\xbf" + text.encode("utf-8"))
+        capsys.readouterr()
+        code = ichk.main([str(plain), "--json"])
+        expected = capsys.readouterr().out
+        assert ichk.main([str(bom), "--json"]) == code
+        assert capsys.readouterr().out == expected
+    assert '"E_NO_TITLE' not in expected
+
+
 def test_code_is_not_a_placeholder():
     body = (
         "1. The `<button>` gets a tooltip.\n"
