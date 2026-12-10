@@ -1621,7 +1621,7 @@ def collect_metrics(kdir: Path, repo: str | None, since: str | None, until: str 
     found: list[tuple[Path, dict]] = []
     for path in sorted(root.rglob("*.json")) if root.is_dir() else []:
         try:
-            rec = json.loads(path.read_text(encoding="utf-8"))
+            rec = json.loads(path.read_text(encoding="utf-8-sig"))  # a BOM reads like none, as in validate_kb.py (#124)
         except (OSError, ValueError) as e:
             warnings.append(f"skipped {path.relative_to(root)}: {e}")
             continue
