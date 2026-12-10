@@ -1223,11 +1223,10 @@ def main(argv: Optional[list] = None) -> int:
     p = sub.add_parser("commands")
     p.add_argument("repo")
     p.add_argument("--json", action="store_true")
-    p = sub.add_parser("run")
+    p = sub.add_parser("run", usage="review.py run <repo> [--timeout S] [--other] -- <command…>")
     p.add_argument("repo")
     p.add_argument("--timeout", type=int, default=900)
     p.add_argument("--other", action="store_true", help="a command the user named themself, not one `commands` lists")
-    p.add_argument("words", nargs="*", help="the command, after --")
     p = sub.add_parser("scan")
     p.add_argument("repo")
     p.add_argument("-o", "--output", required=True)
@@ -1245,7 +1244,15 @@ def main(argv: Optional[list] = None) -> int:
     p = sub.add_parser("repeat")
     p.add_argument("reports", nargs="+")
     p.add_argument("--json", action="store_true")
-    a = ap.parse_args(argv)
+    args = list(sys.argv[1:] if argv is None else argv)
+    # `run`'s command comes after `--`; it is split off here, because argparse handles `--` before a subcommand's
+    # positionals differently from one Python version to the next (3.9–3.12 reject what 3.13 accepts).
+    words: list[str] = []
+    if args and args[0] == "run" and "--" in args:
+        i = args.index("--")
+        args, words = args[:i], args[i + 1:]
+    a = ap.parse_args(args)
+    a.words = words
 
     try:
         if a.cmd == "catalog":
