@@ -47,7 +47,8 @@ git push origin refs/tags/vX.Y.Z
 The tag push is the publication decision. `.github/workflows/release.yml` then:
 
 1. Requires the tagged commit to be in `origin/main` and the tag to match every manifest.
-2. Calls the full existing CI workflow at the tagged revision: Python tests on Linux, macOS and Windows,
+2. Calls the full existing CI workflow at the tagged revision: Python tests on Linux and Windows
+   (no macOS: GitHub's hosted macOS runners often go unassigned),
    plugin validation, pane tests and the TypeScript check. The documentation path exclusions do not apply
    to this reusable-workflow call.
 3. Creates a GitHub Release with generated notes from merged PRs and GitHub's source archives, after all
