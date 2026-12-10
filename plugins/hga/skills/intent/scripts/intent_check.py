@@ -205,7 +205,7 @@ def main(argv: Optional[list] = None) -> int:
     if not args or args[0].startswith("-"):
         print(__doc__, file=sys.stderr)
         return 64
-    with open(args[0], encoding="utf-8") as f:
+    with open(args[0], encoding="utf-8-sig") as f:  # a BOM reads like none (#124)
         r = check(f.read())
     if "--json" in args:
         print(json.dumps(r, ensure_ascii=False))

@@ -941,6 +941,16 @@ def test_metrics_skips_unknown_schemas_and_bad_files(hga, tmp_path, capsys):
     assert "API list prices" not in err
 
 
+def test_metrics_reads_a_record_that_starts_with_a_bom(hga, tmp_path, capsys):
+    # #124: validate_kb.py accepts such a record, so the dashboard must not skip it
+    path = tmp_path / "kb" / "metrics" / "acme" / "web-app" / "7-20261001T070000Z.json"
+    write(path, a_record())
+    path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+    rows, err = metrics_out(hga, capsys)
+    assert [r["issue"] for r in rows if r["kind"] == "run"] == [7]
+    assert "skipped" not in err
+
+
 def test_metrics_period_filter(hga, tmp_path, capsys):
     metrics_kb(tmp_path)
     rows, _ = metrics_out(hga, capsys, "--since", "2026-10-01", "--until", "2026-10-01")
@@ -1155,6 +1165,11 @@ def test_metrics_start_marker_is_replaced_by_the_record(hga, tmp_path, monkeypat
     assert "already exists" in capsys.readouterr().err
     assert json.loads(open(path, encoding="utf-8").read())["stage"] == "recorded"
     assert len(list((tmp_path / "kb" / "metrics").rglob("*.json"))) == 1
+    # #124: the same with a record that starts with a BOM (validate_kb.py accepts one)
+    Path(path).write_bytes(b"\xef\xbb\xbf" + Path(path).read_bytes())
+    assert hga.main(["metrics-start", "acme/web-app", "18"]) == 0
+    assert "already exists" in capsys.readouterr().err
+    assert json.loads(Path(path).read_text(encoding="utf-8-sig"))["stage"] == "recorded"
 
 
 def test_metrics_start_needs_the_state_file(hga, tmp_path, monkeypatch, capsys):
