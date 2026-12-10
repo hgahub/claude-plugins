@@ -2476,3 +2476,71 @@ def test_rest_fallback_requests_copilot_by_its_account(hga, tmp_path, monkeypatc
     gh.accepts_reviewers = []
     assert hga.main(["review-request", "acme/web-app", "9"]) == 4
     assert "did not add copilot-pull-request-reviewer[bot]" in capsys.readouterr().err
+
+
+# --- #134: configuration files that start with a UTF-8 BOM ----------------------------------------------------------
+
+def _config_layer(layer, tmp_path, monkeypatch):
+    """Writes one configuration layer (without a BOM) and returns its file."""
+    if layer == "user":
+        f = tmp_path / "user.json"
+        write(f, {"language": "de", "review": {"provider": "codex"}})
+    elif layer == "team":
+        f = tmp_path / "kb" / "hga.config.json"
+        write(f, {"language": "hu", "parallel": {"max_per_repo": 4}})
+    else:
+        monkeypatch.delenv("HGA_KNOWLEDGE_DIR")
+        write(tmp_path / "team-kb" / "hga.config.json", {"language": "fr"})
+        f = tmp_path / "proj" / ".hga" / "config.json"
+        write(f, {"knowledge_dir": "../team-kb"})
+        monkeypatch.setenv("HGA_PROJECT_CONFIG", str(f))
+    return f
+
+
+@pytest.mark.parametrize("layer", ["user", "team", "project"])
+def test_a_configuration_with_a_bom_reads_like_one_without(hga, tmp_path, monkeypatch, capsys, layer):
+    # #134: Windows PowerShell 5.1 and Codex on Windows write a BOM; `json.load` refused it ("Unexpected UTF-8 BOM")
+    from test_knowledge import with_bom
+    f = _config_layer(layer, tmp_path, monkeypatch)
+    assert hga.main(["config"]) == 0
+    plain = capsys.readouterr().out
+    with_bom(f)
+    hga.CFG = {}
+    assert hga.main(["config"]) == 0
+    assert capsys.readouterr().out == plain
+    want = {"user": "de", "team": "hu", "project": "fr"}[layer]
+    assert json.loads(plain)["language"] == want, "the layer was read"
+
+
+def test_doctor_reads_team_and_user_configurations_with_a_bom(hga, tmp_path, capsys):
+    from test_knowledge import with_bom
+    write(tmp_path / "kb" / "hga.config.json", {"schema": hga.CONFIG_SCHEMA + 1, "language": "en"})
+    write(tmp_path / "user.json", {"schema": "1", "knowledge_dir": str(tmp_path / "kb")})
+
+    def schema_lines():
+        hga.CFG = {}
+        assert hga.main(["doctor"]) == 1
+        out = capsys.readouterr().out
+        assert "invalid JSON" not in out
+        return [ln for ln in out.splitlines() if "configuration schema" in ln]
+
+    plain = schema_lines()
+    assert len(plain) == 2, plain
+    with_bom(tmp_path / "kb" / "hga.config.json")
+    with_bom(tmp_path / "user.json")
+    assert schema_lines() == plain
+
+
+def test_a_malformed_configuration_still_stops_config(hga, tmp_path, capsys):
+    from test_knowledge import BOM
+    (tmp_path / "user.json").write_text('{"language": "en",}', encoding="utf-8")
+    with pytest.raises(SystemExit, match="invalid JSON in"):
+        hga.main(["config"])
+    (tmp_path / "user.json").write_bytes(BOM + b'{"language": "en",}')  # a BOM does not hide a real error
+    hga.CFG = {}
+    with pytest.raises(SystemExit, match="invalid JSON in"):
+        hga.main(["config"])
+    (tmp_path / "user.json").write_bytes(BOM + b'["en"]')
+    hga.CFG = {}
+    with pytest.raises(SystemExit, match="not a JSON object"):
+        hga.main(["config"])

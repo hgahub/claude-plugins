@@ -280,7 +280,7 @@ def project_knowledge_dir(path: Path | None, data: dict) -> Path | None:
 
 def _read_json(path: Path) -> dict:
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8-sig") as fh:  # a BOM reads like none (#134)
             data = json.load(fh)
     except FileNotFoundError:
         return {}
