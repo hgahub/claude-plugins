@@ -93,7 +93,9 @@ Added the marketplace without `#stable`? [Move it once](../../docs/releases.md#w
 **Prerequisites** — without them the skills stop, they do not break anything:
 
 - `gh` logged in, with the `repo` scope (and `project` if you use a GitHub project board), and write access to
-  the repositories you work on.
+  the repositories you work on. Where GitHub GraphQL is refused (a Claude Code cloud session), the scripts fall
+  back to the REST API for everything but the project board and the issue fields (Priority, Effort);
+  `HGA_GITHUB_API=rest` takes that path on any machine.
 - Python 3.9+ (the scripts use only the standard library; on Windows, a named time zone needs `pip install
   tzdata`). `uv` for live tests of Python apps (optional).
 - The `code-review` skill, which comes with Claude Code: every PR's review runs it, also with a review bot.

@@ -20,6 +20,7 @@ def hga(tmp_path, monkeypatch):
     """The helper module with an isolated user configuration and knowledge base."""
     monkeypatch.setenv("HGA_USER_CONFIG", str(tmp_path / "user.json"))
     monkeypatch.setenv("HGA_KNOWLEDGE_DIR", str(tmp_path / "kb"))
+    monkeypatch.delenv("HGA_GITHUB_API", raising=False)
     mod = load("hga_issue", "issue/scripts/hga_issue.py")
     mod.CFG = {}
     return mod
