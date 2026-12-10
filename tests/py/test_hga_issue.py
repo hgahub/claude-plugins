@@ -4,6 +4,7 @@ import shlex
 import subprocess
 import sys
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from conftest import SCRIPTS, load
@@ -21,7 +22,7 @@ def test_defaults_without_any_configuration(hga, tmp_path):
     assert c["slack"] is None
     assert c["labels"] == {"in_progress": "in-progress", "in_review": "in-review", "closing": None}
     assert c["live_test"] == {"browser": "builtin"}
-    assert c["sources"] == {"team": None, "user": None}
+    assert c["sources"] == {"team": None, "user": None, "project": None}
     assert c["knowledge_dir"] == str(tmp_path / "kb")
 
 
@@ -2291,3 +2292,78 @@ def test_doctor_counts_the_api_as_logged_in(hga, monkeypatch, capsys):
     monkeypatch.setattr(hga, "gh", lambda *a: (_ for _ in ()).throw(RuntimeError("HTTP 401")))
     hga.main(["doctor"])
     assert "MISSING] gh logged in" in capsys.readouterr().out
+
+
+# --- the project layer: <checkout>/.hga/config.json ---------------------------------------------------
+
+def git_repo(path):
+    run = lambda *a: subprocess.run(["git", "-C", str(path), *a], check=True, capture_output=True)  # noqa: E731
+    path.mkdir(parents=True, exist_ok=True)
+    run("init", "-q")
+    run("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init")
+    return run
+
+
+def test_project_config_wins_over_the_machine(hga, tmp_path, monkeypatch):
+    write(tmp_path / "user.json", {"knowledge_dir": str(tmp_path / "machine-kb"), "language": "de"})
+    write(tmp_path / "machine-kb" / "hga.config.json", {"language": "en", "review": {"provider": "codex"}})
+    write(tmp_path / "team-kb" / "hga.config.json", {"language": "hu", "parallel": {"max_per_repo": 4}})
+    proj = tmp_path / "proj"
+    write(proj / ".hga" / "config.json", {"knowledge_dir": "../team-kb", "review": {"ask_after_rounds": 2}})
+    monkeypatch.delenv("HGA_KNOWLEDGE_DIR")
+    monkeypatch.setenv("HGA_PROJECT_CONFIG", str(proj / ".hga" / "config.json"))
+    c = hga.load_config()
+    assert Path(c["knowledge_dir"]).resolve() == (tmp_path / "team-kb").resolve()
+    assert c["parallel"]["max_per_repo"] == 4, "the project's knowledge base brings its team configuration"
+    assert c["language"] == "de", "the machine still overrides the team"
+    assert c["review"] == {"provider": "local", "ask_after_rounds": 2}, "the machine KB's team file is not read"
+    assert c["sources"]["project"] == str(proj / ".hga" / "config.json")
+    # the environment variable still wins over everything
+    monkeypatch.setenv("HGA_KNOWLEDGE_DIR", str(tmp_path / "env-kb"))
+    assert hga.load_config()["knowledge_dir"] == str(tmp_path / "env-kb")
+
+
+def test_project_config_without_knowledge_dir_only_overrides(hga, tmp_path, monkeypatch):
+    write(tmp_path / "kb" / "hga.config.json", {"language": "hu"})
+    write(tmp_path / "p" / ".hga" / "config.json", {"language": "en"})
+    monkeypatch.setenv("HGA_PROJECT_CONFIG", str(tmp_path / "p" / ".hga" / "config.json"))
+    c = hga.load_config()
+    assert c["knowledge_dir"] == str(tmp_path / "kb") and c["language"] == "en"
+
+
+def test_project_config_is_found_from_the_checkout_and_its_worktrees(hga, tmp_path, monkeypatch):
+    monkeypatch.delenv("HGA_PROJECT_CONFIG")
+    proj = tmp_path / "proj"
+    run = git_repo(proj)
+    (proj / "src").mkdir()
+    assert hga.project_config_path(str(proj / "src")) is None
+    write(proj / ".hga" / "config.json", {"knowledge_dir": "~/team-kb"})
+    found = hga.project_config_path(str(proj / "src"))
+    assert found is not None and found.resolve() == (proj / ".hga" / "config.json").resolve()
+    # a linked worktree (where /hga:issue works) has no copy of an uncommitted file: its main checkout's counts
+    run("worktree", "add", "-q", str(tmp_path / "wt"), "-b", "wt")
+    found = hga.project_config_path(str(tmp_path / "wt"))
+    assert found is not None and found.resolve() == (proj / ".hga" / "config.json").resolve()
+    # the worktree's own file wins
+    write(tmp_path / "wt" / ".hga" / "config.json", {})
+    assert hga.project_config_path(str(tmp_path / "wt")).resolve() == (tmp_path / "wt" / ".hga" / "config.json").resolve()
+    # outside a checkout: none; a checkout of the home folder: none (its .hga/ is the default knowledge base's)
+    (tmp_path / "plain" / ".hga").mkdir(parents=True)
+    write(tmp_path / "plain" / ".hga" / "config.json", {})
+    assert hga.project_config_path(str(tmp_path / "plain")) is None
+    monkeypatch.setattr(hga.Path, "home", classmethod(lambda cls: proj))
+    assert hga.project_config_path(str(proj / "src")) is None
+    # ~ in knowledge_dir is the user's home
+    cfg_file = proj / ".hga" / "config.json"
+    assert hga.project_knowledge_dir(cfg_file, {"knowledge_dir": "~/team-kb"}) == Path("~/team-kb").expanduser()
+    assert hga.project_knowledge_dir(cfg_file, {"knowledge_dir": "kb"}) == proj / "kb"
+    assert hga.project_knowledge_dir(cfg_file, {"knowledge_dir": ""}) is None
+
+
+def test_doctor_names_the_project_configuration(hga, tmp_path, monkeypatch, capsys):
+    write(tmp_path / "p" / ".hga" / "config.json", {"knowledge_dir": str(tmp_path / "kb")})
+    monkeypatch.setenv("HGA_PROJECT_CONFIG", str(tmp_path / "p" / ".hga" / "config.json"))
+    monkeypatch.setattr(hga.shutil, "which", lambda name: None)
+    hga.main(["doctor"])
+    out = capsys.readouterr().out
+    assert "ok] project configuration · " in out and "its knowledge_dir wins over the machine's" in out

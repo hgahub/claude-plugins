@@ -209,7 +209,7 @@ own login.
 **Reads:**
 
 - The knowledge base (default `~/.hga/knowledge`) and the configuration (`~/.claude/hga/config.json`,
-  `<knowledge_dir>/hga.config.json`).
+  `<knowledge_dir>/hga.config.json`, and a project's `.hga/config.json`).
 - The repositories you work on, their issues, PRs and project board, through `gh`.
 - This session's own transcript (`~/.claude/projects/*/<session id>.jsonl`, subagents included), only for the
   metrics record: timestamps, the `usage` token counts, and the message text only to tell working from waiting
@@ -237,7 +237,8 @@ credential-like content in the knowledge base before a commit.
 
 ## Configuration
 
-Two layers, merged (`hga_issue.py config` prints the result; `config --repo <owner/repo>` a repository's view):
+Three layers, merged in this order (`hga_issue.py config` prints the result; `config --repo <owner/repo>` a
+repository's view):
 
 - **Team** — `hga.config.json` in the knowledge base, versioned and shared:
 
@@ -270,6 +271,18 @@ Two layers, merged (`hga_issue.py config` prints the result; `config --repo <own
 - **Machine** — `~/.claude/hga/config.json`: `knowledge_dir` (default `~/.hga/knowledge`), `guide_doc_url` (the
   user's Docs copy of the guide, if any), `dashboard_url` (the user's metrics dashboard, written by
   [`/hga:dashboard`](skills/dashboard/SKILL.md)), and any team field to override on this machine.
+- **Project** — `.hga/config.json` at the top of the git checkout you work in (from a worktree: the worktree's
+  own, else its main checkout's), with the machine file's keys. Its `knowledge_dir` wins over the machine's, so
+  one project can use another team's knowledge base — and with it that team's `hga.config.json`:
+
+  ```json
+  { "schema": 1, "knowledge_dir": "../team-knowledge" }
+  ```
+
+  A relative path is taken from the project folder, `~` is your home. It holds a path on your machine: keep
+  `.hga/` out of git (`.git/info/exclude` or `.gitignore`) unless every clone has the knowledge base at the same
+  relative place. `HGA_KNOWLEDGE_DIR` still wins over every layer; `HGA_PROJECT_CONFIG` names another file (empty:
+  no project layer). `doctor` names the project file when there is one.
 
 Both files carry `"schema": 1`, the version of their format; a file without it is version 1. `/hga:init` writes
 it, and `doctor` reports a file whose schema is newer than the installed plugin knows (update the plugin).

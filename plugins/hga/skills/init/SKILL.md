@@ -109,6 +109,11 @@ Write `~/.claude/hga/config.json` with `{"schema": 1, "knowledge_dir": "<dir>"}`
 does not exist yet. Keep any existing keys: read it first, change only `knowledge_dir`. Overrides of team fields
 go here only if the user asks for them. Then `HGA config` must print `"knowledge_dir": "<dir>"`.
 
+One project with another team's knowledge base (the machine's serves the rest): write
+`<checkout>/.hga/config.json` with `{"schema": 1, "knowledge_dir": "<dir>"}` instead, only if the user asks for it,
+and keep it out of git (`.git/info/exclude`): it holds a path on this machine. Run in that checkout, `HGA config`
+must print `"knowledge_dir": "<dir>"` and `sources.project`; elsewhere, the machine's folder.
+
 ## 4. Team configuration
 
 Skip this step if `<dir>/hga.config.json` exists, unless the user asked to change it (then show the current

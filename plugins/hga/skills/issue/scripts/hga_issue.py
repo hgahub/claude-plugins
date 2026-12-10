@@ -5,7 +5,9 @@ Subcommands (GitHub calls go through the `gh` CLI; standard library only):
 
   config [--repo <owner/repo>]
       The merged configuration as JSON: defaults < team (`<knowledge_dir>/hga.config.json`) < user
-      (`~/.claude/hga/config.json`). Skills and panels read their settings from here. Shape problems go to
+      (`~/.claude/hga/config.json`) < project (`.hga/config.json` at the top of the current git checkout, or of
+      its main checkout from a worktree). The knowledge base is $HGA_KNOWLEDGE_DIR, else the project's
+      `knowledge_dir` (relative to the project folder), else the user's. Skills and panels read their settings from here. Shape problems go to
       stderr as warnings (doctor counts them as missing items). With --repo, the repository's view: its
       `repos.<owner/repo>` entry's `github` and `labels` merged over the rest, and its `gate` list (the
       required gate commands), as every command that names a repository reads them.
@@ -226,6 +228,43 @@ def user_config_path() -> Path:
     return Path(env).expanduser() if env else Path.home() / ".claude" / "hga" / "config.json"
 
 
+def project_config_path(cwd: str | None = None) -> Path | None:
+    """The project's own configuration, `.hga/config.json` at the top of the git checkout the command runs in; in a
+    linked worktree its own, else its main checkout's (an uncommitted file stays there). None outside a checkout,
+    and in a checkout of the home folder (whose `.hga/` holds the default knowledge base). $HGA_PROJECT_CONFIG
+    names the file instead; empty: none."""
+    env = os.environ.get("HGA_PROJECT_CONFIG")
+    if env is not None:
+        return Path(env).expanduser() if env.strip() else None
+    cwd = cwd or os.getcwd()
+    tops = []
+    top = git(cwd, "rev-parse", "--show-toplevel")
+    if top:
+        tops.append(Path(top))
+    common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")  # git 2.31+; older: no fallback
+    if top and common and Path(common).name == ".git":
+        tops.append(Path(common).parent)
+    home = Path.home().resolve()
+    for t in tops:
+        if t.resolve() != home and (t / ".hga" / "config.json").is_file():
+            return t / ".hga" / "config.json"
+    return None
+
+
+def project_dir(path: Path) -> Path:
+    """The project folder a project configuration belongs to: the one holding its `.hga/`."""
+    return path.parent.parent if path.parent.name == ".hga" else path.parent
+
+
+def project_knowledge_dir(path: Path | None, data: dict) -> Path | None:
+    """The project's `knowledge_dir`: `~` expanded, a relative path taken from the project folder."""
+    kdir = data.get("knowledge_dir")
+    if path is None or not isinstance(kdir, str) or not kdir.strip():
+        return None
+    p = Path(kdir).expanduser()
+    return Path(os.path.normpath(p if p.is_absolute() else project_dir(path) / p))
+
+
 def _read_json(path: Path) -> dict:
     try:
         with open(path, encoding="utf-8") as fh:
@@ -250,18 +289,26 @@ def _merge(base: dict, over: dict) -> dict:
 
 
 def load_config() -> dict:
+    """defaults < team (`<knowledge_dir>/hga.config.json`) < machine (~/.claude/hga/config.json) < project
+    (`<checkout>/.hga/config.json`). The knowledge base: $HGA_KNOWLEDGE_DIR, else the project's `knowledge_dir`, else
+    the machine's, else ~/.hga/knowledge — so one project can use another team's knowledge base than the machine's."""
     user_path = user_config_path()
     user = _read_json(user_path)
-    kdir = os.environ.get("HGA_KNOWLEDGE_DIR") or user.get("knowledge_dir") or "~/.hga/knowledge"
+    project_path = project_config_path()
+    project = _read_json(project_path) if project_path else {}
+    kdir = (os.environ.get("HGA_KNOWLEDGE_DIR") or project_knowledge_dir(project_path, project)
+            or user.get("knowledge_dir") or "~/.hga/knowledge")
     kdir_path = Path(kdir).expanduser()
     team_path = kdir_path / "hga.config.json"
     team = _read_json(team_path)
     cfg = _merge(DEFAULTS, team)
     cfg = _merge(cfg, {k: v for k, v in user.items() if k != "knowledge_dir"})
+    cfg = _merge(cfg, {k: v for k, v in project.items() if k != "knowledge_dir"})
     cfg["knowledge_dir"] = str(kdir_path)
     cfg["sources"] = {
         "team": str(team_path) if team_path.exists() else None,
         "user": str(user_path) if user_path.exists() else None,
+        "project": str(project_path) if project_path and project_path.exists() else None,
     }
     return cfg
 
@@ -687,7 +734,7 @@ def cmd_doctor(a) -> int:
             line(False, f"time zone {c['timezone']}", "on Windows: pip install tzdata")
     kdir = Path(c["knowledge_dir"])
     # Before /hga:init has run, a missing knowledge base and configuration are expected, not errors.
-    set_up = c["sources"]["user"] is not None or kdir.is_dir()
+    set_up = c["sources"]["user"] is not None or c["sources"].get("project") is not None or kdir.is_dir()
     if not set_up:
         line(None, "knowledge base", f"not set up yet — run /hga:init ({kdir})")
     else:
@@ -699,7 +746,14 @@ def cmd_doctor(a) -> int:
         line((kdir / "hga.config.json").exists(), "team configuration", str(kdir / "hga.config.json"))
     line(c["sources"]["user"] is not None or None, "user configuration",
          str(user_config_path()) if set_up else "not set up yet — run /hga:init")
-    for label, path in (("team configuration", kdir / "hga.config.json"), ("user configuration", user_config_path())):
+    project_path = c["sources"].get("project")
+    if project_path:
+        line(True, "project configuration", project_path + (" · its knowledge_dir wins over the machine's"
+                                                            if "knowledge_dir" in _read_json(Path(project_path)) else ""))
+    layers = [("team configuration", kdir / "hga.config.json"), ("user configuration", user_config_path())]
+    if project_path:
+        layers.append(("project configuration", Path(project_path)))
+    for label, path in layers:
         schema = _read_json(path).get("schema", 1)  # per file: the merged view would hide the team's behind the user's
         if not _positive_int(schema):
             line(False, f"{label} schema", f"schema must be a positive whole number, not {json.dumps(schema)} ({path})")
