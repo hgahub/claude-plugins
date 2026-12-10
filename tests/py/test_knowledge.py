@@ -248,3 +248,29 @@ def test_default_root_stops_on_a_malformed_project_file(tmp_path, monkeypatch):
     bad.write_text('["not", "an", "object"]', encoding="utf-8")
     with pytest.raises(SystemExit, match="invalid JSON"):
         kb_common.default_root()
+
+
+def test_default_root_reads_a_user_config_with_a_bom(tmp_path, monkeypatch):
+    # #134: the BOM was swallowed as a ValueError and the scripts silently fell back to ~/.hga/knowledge
+    import kb_common
+    monkeypatch.delenv("HGA_KNOWLEDGE_DIR", raising=False)
+    monkeypatch.setenv("HGA_PROJECT_CONFIG", "")
+    cfg = tmp_path / "config.json"
+    monkeypatch.setenv("HGA_USER_CONFIG", str(cfg))
+    cfg.write_text('{"knowledge_dir": "/srv/kbbom"}', encoding="utf-8")
+    with_bom(cfg)
+    assert kb_common.default_root() == "/srv/kbbom"
+
+
+def test_default_root_reads_a_project_config_with_a_bom(tmp_path, monkeypatch):
+    # #134: the project file is strict, so a BOM stopped the knowledge scripts with `invalid JSON`
+    import kb_common
+    monkeypatch.delenv("HGA_KNOWLEDGE_DIR", raising=False)
+    monkeypatch.setenv("HGA_USER_CONFIG", str(tmp_path / "user.json"))
+    (tmp_path / "user.json").write_text('{"knowledge_dir": "/srv/kb"}', encoding="utf-8")
+    proj = tmp_path / "proj"
+    (proj / ".hga").mkdir(parents=True)
+    (proj / ".hga" / "config.json").write_text('{"knowledge_dir": "../team-kb"}', encoding="utf-8")
+    with_bom(proj / ".hga" / "config.json")
+    monkeypatch.setenv("HGA_PROJECT_CONFIG", str(proj / ".hga" / "config.json"))
+    assert kb_common.default_root() == str(tmp_path / "team-kb")
