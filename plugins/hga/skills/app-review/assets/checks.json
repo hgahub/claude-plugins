@@ -177,11 +177,11 @@
     {
       "check_id": "functionality.usage_documented",
       "dimension": "functionality",
-      "title": "The README says what the app does and how to install and run it",
+      "title": "The README says what the app does and how to install (or that nothing needs installing) and run it",
       "severity": "low",
       "evidence_type": "code",
       "decided_by": "agent",
-      "ok": "The README names the purpose, the install steps and how to run it.",
+      "ok": "The README names the purpose and how to run it, and the install steps where something must be installed.",
       "failed": "There is no README, or it lacks the purpose or the install and run steps.",
       "fix": "Write a README with what it does, who it is for, how to install it and how to run it."
     },
@@ -434,7 +434,7 @@
       "severity": "medium",
       "evidence_type": "code",
       "decided_by": "agent",
-      "ok": "Every paid API or SaaS the code or configuration needs (keys in .env.example, SDKs, endpoints) is named in the documentation.",
+      "ok": "Every paid API or SaaS that the code calls or loads (SDKs, endpoints, keys the code reads) is named in the documentation, or the code uses none. A credential or setting that no code reads is not a need: say so in the summary.",
       "failed": "The app needs a paid service (an API key, a cloud SDK) that the documentation does not mention.",
       "fix": "List each paid service, what it is used for and how its cost grows with use."
     },

@@ -135,19 +135,22 @@ for this skill: it needs no configuration and no knowledge base.
 8. **Publish.** `REV publish W/report.json --repo <repo>` writes `.hga/app-review/<date>-<short sha>.json` and
    `.html` (a `-2`, `-3` suffix when a run on the same day and commit already wrote one), prints each dimension's
    level, and compares with the newest earlier valid report of the same repository in that folder: the counts of
-   new, fixed and unchanged findings and the `check_id`s of the new and fixed ones (the HTML shows the whole
-   comparison).
+   new, fixed and unchanged findings, the other status changes (for example `not_assessed` → `informational`),
+   and the `check_id`s of the new, fixed and changed ones (the HTML shows the whole comparison). It prints the
+   two files' absolute paths.
 9. **Check the repository.** `git -C <repo> status --porcelain` must equal the before-state apart from
    `.hga/` (untracked), and `HEAD` must be unchanged — nothing committed. If a command in step 4 changed a tracked
    file, tell the user which; do not restore it yourself.
 10. **Answer, then the handoff.** Tell the user: the report's two paths; each dimension's level; the `critical`
     and `needs_attention` findings with their fix in one line each; the comparison's counts if there was an earlier
     report; the missing analyzers with their install hints; what was not assessed and why (commands refused, no
-    search). Whether to commit or ignore `.hga/` is the user's choice — say so once.
+    search). A scan finding's fix is the catalog's general template: where it does not fit this repository, say
+    in your answer what it means here. Whether to commit or ignore `.hga/` is the user's choice — say so once.
     Then offer the handoff: list the failed findings of `critical` and `high` severity, numbered, and ask with
     `AskUserQuestion` (multi-select) which to hand to `/hga:intent`, or none.
     - **hga set up** — the folder `HGA config` names as `knowledge_dir` exists (`config` always prints one,
-      the default included, so check the folder itself): for each chosen finding, start
+      the default included, so check the folder itself; all-`null` `sources` confirm that nothing is
+      configured): for each chosen finding, start
       `hga:intent` with a few sentences: the finding's title and summary, its evidence (file:line), the suggested
       fix, the report's path and the repository.
     - **hga not set up** (that folder is missing, or `HGA config` fails): say what is needed — `/hga:init quick` once (a local knowledge base, at most two questions),

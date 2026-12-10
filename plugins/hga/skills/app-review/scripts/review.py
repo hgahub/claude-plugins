@@ -1219,7 +1219,8 @@ def main(argv: Optional[list] = None) -> int:
             return 1 if errs else 0
         if a.cmd == "publish":
             res = publish(a.report, repo_root(a.repo), not a.no_previous)
-            print(f"wrote {res['json']}\nwrote {res['html']}")
+            root = repo_root(a.repo)
+            print(f"wrote {(root / res['json']).as_posix()}\nwrote {(root / res['html']).as_posix()}")
             for dim, lv in res["levels"].items():
                 print(f"  {dim}: {lv}")
             if res["previous"]:

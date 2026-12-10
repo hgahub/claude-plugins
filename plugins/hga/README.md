@@ -153,7 +153,7 @@ instead. **not available**: the feature does not run there. **not tested**: nobo
 | [`/hga:triage`](skills/triage/SKILL.md) branches A–C | works | works | not tested | works — branches A and B measured, C not tested |
 | [`/hga:issue`](skills/issue/SKILL.md) | works | works | not tested | not available — answers with the Claude Code command |
 | [`/hga:knowledge`](skills/knowledge/SKILL.md) | works | works | not tested | works |
-| [`/hga:app-review`](skills/app-review/SKILL.md) | CELL_CLI | CELL_DESKTOP | not tested | CELL_CODEX |
+| [`/hga:app-review`](skills/app-review/SKILL.md) | not tested — `claude -p` did not start (expired login) | works | not tested | not tested — installs from the branch and lists the skill; the run is not measured yet |
 | [Panes and progress band](#the-panes) (`/hga:issue` needs their hooks module) | not tested — the `mcp__hga__*` tools load, the display was not checked | works | not tested — the `mcp__hga__*` tools load, the display was not checked | not available — the skills go on without them |
 | `/hga:triage` parallel launch (branch D) | degraded — no session tools: prints the prompt to start the implementation by hand | works | not tested | not available — answers with the `/hga:triage launch <issue URL>` command |
 | Live test, built-in browser | not available — the live test uses Claude in Chrome if the session has it | works | not tested | not available — part of `/hga:issue` |
@@ -174,6 +174,10 @@ clean Codex profile: `hga:init quick`, a knowledge base check, a full `hga:inten
 `hgahub/hga-demo` and `hga:triage` A–B, from a working folder and a home folder whose paths contain a space; every
 question waited for its answer. Codex asks before each command its sandbox does not allow; on Windows that includes
 every knowledge base commit (`kb_commit.py`), because the sandbox does not let Git write its validation snapshot.
+`/hga:app-review`, 2026-12-10 on macOS 27, in a desktop app session (the machine's CLI: Claude Code 2.1.327): three runs of the skill's steps from
+its branch on one commit of a trial repository (a text addressed to the agent, a fake key, Makefile test, build and
+benchmark targets), one by the session and two by fresh subagents; no analyzer installed. codex-cli 0.159.3 on
+macOS installed the plugin from the branch into a clean profile and listed it; the signed-in run is not measured.
 
 ### Versioning and stability
 
