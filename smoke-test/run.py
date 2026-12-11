@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""Live smoke test of the hga skills before a release (#142).
+
+    python3 smoke-test/run.py [--host claude|codex|both] [--only id,...] [--runs N] [--model M] [--timeout S]
+
+Runs each task of `smoke-test/tasks.json` through a host CLI headless, each in a fresh temporary copy of its
+fixture, then the task's model-free check in that copy, and appends one JSON line per run to
+`smoke-test/results.jsonl` (`--results` names another file). Exit 1 if any run failed; a host whose CLI is not
+installed is reported as skipped, not failed.
+
+  claude  `claude -p --plugin-dir <repo>/plugins/hga --output-format json <prompt>` — the plugin of this checkout,
+          with the installed `hga@hga-plugins` turned off for the run.
+  codex   `codex exec --json <prompt>` — the hga plugin as installed in the Codex profile
+          (`codex plugin add hga@hga-plugins`).
+
+Isolation: the host and the check run in the temporary copy, with `HGA_KNOWLEDGE_DIR` pointing to a temporary
+knowledge base (the task's `kb` fixture, or an empty folder), `HGA_USER_CONFIG` to a temporary configuration,
+no project configuration, no GitHub token and an empty `gh` configuration folder: the real knowledge base,
+`~/.claude/hga/config.json` and GitHub are never touched. The home folder stays, so the host keeps its sign-in.
+
+A task (`tasks.json`, a list of objects):
+  id        unique name
+  skill     the skill it exercises (for the report)
+  prompt    what the host is asked
+  fixture   a folder under smoke-test/fixtures/, copied to the run's working folder
+  check     the command run in that folder afterwards, as a list of words; exit 0 = passed. `{python}`, `{plugin}`
+            (plugins/hga), `{checks}` (smoke-test/checks.py) and `{kb}` (the run's knowledge base) are filled in
+  hosts     optional: the hosts it runs on (default both)
+  timeout   optional: seconds for the host (default --timeout, 900)
+  kb        optional: a folder under smoke-test/fixtures/ to start the knowledge base from
+  git       optional: true — the working folder becomes a Git repository with one commit (app-review reads
+            the tracked files)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+PLUGIN = ROOT / "plugins" / "hga"
+HOSTS = ("claude", "codex")
+TAIL = 2000  # characters of output kept from a failed run
+TOKEN_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+CLAUDE_TOOLS = ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "Skill"]
+
+
+def load_tasks(path: Path, fixtures: Path) -> list[dict]:
+    """The tasks, checked: every field the runner needs, a fixture that exists, no duplicate id."""
+    try:
+        tasks = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as e:
+        raise ValueError(f"{path}: cannot read the tasks: {e}")
+    if not isinstance(tasks, list) or not tasks:
+        raise ValueError(f"{path}: expected a non-empty list of tasks")
+    seen = set()
+    for i, t in enumerate(tasks):
+        where = f"{path.name}[{i}]"
+        if not isinstance(t, dict):
+            raise ValueError(f"{where}: a task is an object")
+        for k in ("id", "skill", "prompt", "fixture"):
+            if not isinstance(t.get(k), str) or not t[k].strip():
+                raise ValueError(f"{where}: `{k}` is required (text)")
+        where = f"task {t['id']}"
+        if t["id"] in seen:
+            raise ValueError(f"{where}: duplicate id")
+        seen.add(t["id"])
+        check = t.get("check")
+        if not isinstance(check, list) or not check or not all(isinstance(w, str) and w for w in check):
+            raise ValueError(f"{where}: `check` is a non-empty list of words")
+        hosts = t.get("hosts", list(HOSTS))
+        if not isinstance(hosts, list) or not hosts or any(h not in HOSTS for h in hosts):
+            raise ValueError(f"{where}: `hosts` is a list of {', '.join(HOSTS)}")
+        timeout = t.get("timeout")
+        if timeout is not None and (not isinstance(timeout, int) or isinstance(timeout, bool) or timeout < 1):
+            raise ValueError(f"{where}: `timeout` is a positive number of seconds")
+        for k in ("fixture", "kb"):
+            if k in t and not (fixtures / t[k]).is_dir():
+                raise ValueError(f"{where}: `{k}` {t[k]!r} is not a folder under {fixtures}")
+    return tasks
+
+
+def host_command(host: str, exe: list[str], prompt: str, model: str | None, work: Path) -> list[str]:
+    if host == "claude":
+        settings = json.dumps({"enabledPlugins": {"hga@hga-plugins": False}})
+        cmd = [*exe, "-p", "--plugin-dir", str(PLUGIN), "--output-format", "json", "--no-session-persistence",
+               "--strict-mcp-config", "--settings", settings, "--permission-mode", "acceptEdits",
+               "--allowedTools", *CLAUDE_TOOLS]
+        if model:
+            cmd += ["--model", model]
+        # the prompt after `--`: --allowedTools takes the words that follow it
+        return [*cmd, "--", prompt]
+    cmd = [*exe, "exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-C", str(work)]
+    if model:
+        cmd += ["-m", model]
+    return [*cmd, prompt]
+
+
+def usage_of(host: str, out: str) -> tuple[dict | None, float | None]:
+    """(tokens, cost in USD) as the host reports them; None where it reports none."""
+    if host == "claude":
+        try:
+            data = json.loads(out.strip().splitlines()[-1]) if out.strip() else {}
+        except ValueError:
+            return None, None
+        u = data.get("usage") if isinstance(data, dict) else None
+        cost = data.get("total_cost_usd") if isinstance(data, dict) else None
+        tokens = {k: u[k] for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens",
+                                     "cache_read_input_tokens") if isinstance(u, dict) and isinstance(u.get(k), int)}
+        return tokens or None, cost if isinstance(cost, (int, float)) else None
+    tokens: dict = {}
+    for line in out.splitlines():  # codex: the turns' usage, summed
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        u = ev.get("usage") if isinstance(ev, dict) else None
+        if isinstance(u, dict):
+            for k, v in u.items():
+                if isinstance(v, int) and not isinstance(v, bool):
+                    tokens[k] = tokens.get(k, 0) + v
+    return tokens or None, None
+
+
+def isolated_env(tmp: Path, kb: Path) -> dict:
+    env = {k: v for k, v in os.environ.items() if k not in TOKEN_VARS}
+    cfg = tmp / "hga-config.json"
+    cfg.write_text(json.dumps({"knowledge_dir": str(kb), "language": "en"}), encoding="utf-8")
+    (tmp / "gh").mkdir(exist_ok=True)
+    env.update(HGA_KNOWLEDGE_DIR=str(kb), HGA_USER_CONFIG=str(cfg), HGA_PROJECT_CONFIG="",
+               GH_CONFIG_DIR=str(tmp / "gh"), GH_PROMPT_DISABLED="1")
+    return env
+
+
+def tail(*texts: str) -> str:
+    return "\n".join(t for t in texts if t)[-TAIL:]
+
+
+def run_task(task: dict, host: str, exe: list[str], run: int, model: str | None, timeout: int,
+             fixtures: Path) -> dict:
+    """One run of one task on one host: fixture copy, host, check. The result line."""
+    started = time.monotonic()
+    rec = {"task": task["id"], "skill": task["skill"], "host": host, "model": model, "run": run}
+    with tempfile.TemporaryDirectory(prefix=f"hga-smoke-{task['id']}-") as d:
+        tmp = Path(d)
+        work, kb = tmp / "work", tmp / "kb"
+        shutil.copytree(fixtures / task["fixture"], work)
+        if task.get("kb"):
+            shutil.copytree(fixtures / task["kb"], kb)
+        else:
+            kb.mkdir()
+        env = isolated_env(tmp, kb)
+        error = None
+        if task.get("git"):
+            error = git_init(work, env)
+        out = err = ""
+        if error is None:
+            try:
+                p = subprocess.run(host_command(host, exe, task["prompt"], model, work), cwd=work, env=env,
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                   timeout=task.get("timeout") or timeout, stdin=subprocess.DEVNULL)
+                out, err = p.stdout or "", p.stderr or ""
+                if p.returncode != 0:
+                    error = f"{host} exited {p.returncode}"
+            except subprocess.TimeoutExpired as e:
+                out, err = _text(e.stdout), _text(e.stderr)
+                error = f"{host} timed out after {task.get('timeout') or timeout} s"
+            except OSError as e:
+                error = f"{host} did not start: {e}"
+        tokens, cost = usage_of(host, out)
+        check_out = ""
+        if error is None:
+            words = [w.format(python=sys.executable, plugin=str(PLUGIN), checks=str(HERE / "checks.py"), kb=str(kb))
+                     for w in task["check"]]
+            try:
+                c = subprocess.run(words, cwd=work, env=env, capture_output=True, text=True, encoding="utf-8",
+                                   errors="replace", timeout=300, stdin=subprocess.DEVNULL)
+                check_out = tail(c.stdout, c.stderr)
+                if c.returncode != 0:
+                    error = f"check exited {c.returncode}"
+            except (OSError, subprocess.TimeoutExpired) as e:
+                error = f"check did not finish: {e}"
+    rec.update(status="failed" if error else "passed", passed=error is None,
+               seconds=round(time.monotonic() - started, 1), tokens=tokens, cost_usd=cost,
+               error_tail=tail(error, check_out, err, out) if error else None,
+               at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    return rec
+
+
+def _text(b) -> str:
+    return b.decode("utf-8", "replace") if isinstance(b, bytes) else (b or "")
+
+
+def git_init(work: Path, env: dict) -> str | None:
+    g = ["git", "-c", "user.name=hga smoke test", "-c", "user.email=smoke@example.invalid",
+         "-c", "commit.gpgsign=false"]
+    for cmd in (["git", "init", "-q"], ["git", "add", "-A"], [*g, "commit", "-q", "-m", "fixture"]):
+        p = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True)
+        if p.returncode != 0:
+            return f"git setup failed: {' '.join(cmd[:3])}: {p.stderr.strip()}"
+    return None
+
+
+def skipped(task: dict, host: str, model: str | None, run: int, why: str) -> dict:
+    return {"task": task["id"], "skill": task["skill"], "host": host, "model": model, "run": run,
+            "status": "skipped", "passed": None, "seconds": 0, "tokens": None, "cost_usd": None,
+            "error_tail": why, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+def find_host(host: str) -> list[str] | None:
+    exe = shutil.which(host)
+    return [exe] if exe else None
+
+
+def main(argv: list[str] | None = None, bins: dict | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--host", choices=[*HOSTS, "both"], default="claude")
+    ap.add_argument("--only", help="comma-separated task ids")
+    ap.add_argument("--runs", type=int, default=1)
+    ap.add_argument("--model")
+    ap.add_argument("--timeout", type=int, default=900, help="seconds per host run (a task's own timeout wins)")
+    ap.add_argument("--tasks", default=str(HERE / "tasks.json"))
+    ap.add_argument("--fixtures", default=str(HERE / "fixtures"))
+    ap.add_argument("--results", default=str(HERE / "results.jsonl"))
+    a = ap.parse_args(argv)
+    if a.runs < 1 or a.timeout < 1:
+        ap.error("--runs and --timeout must be at least 1")
+    fixtures = Path(a.fixtures)
+    try:
+        tasks = load_tasks(Path(a.tasks), fixtures)
+    except ValueError as e:
+        print(f"smoke-test: {e}", file=sys.stderr)
+        return 2
+    if a.only:
+        want = [x.strip() for x in a.only.split(",") if x.strip()]
+        unknown = sorted(set(want) - {t["id"] for t in tasks})
+        if unknown:
+            print(f"smoke-test: unknown task(s): {', '.join(unknown)}", file=sys.stderr)
+            return 2
+        tasks = [t for t in tasks if t["id"] in want]
+    hosts = list(HOSTS) if a.host == "both" else [a.host]
+    bins = bins if bins is not None else {h: find_host(h) for h in hosts}
+    results = Path(a.results)
+    results.parent.mkdir(parents=True, exist_ok=True)
+    failed = 0
+    for host in hosts:
+        for task in tasks:
+            if host not in task.get("hosts", HOSTS):
+                continue
+            for run in range(1, a.runs + 1):
+                exe = bins.get(host)
+                rec = (run_task(task, host, exe, run, a.model, a.timeout, fixtures) if exe
+                       else skipped(task, host, a.model, run, f"{host} is not installed (not on PATH)"))
+                failed += rec["status"] == "failed"
+                with open(results, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                extra = f" · ${rec['cost_usd']:.2f}" if rec.get("cost_usd") is not None else ""
+                print(f"{rec['status']:<7} {host:<6} {task['id']} #{run} · {rec['seconds']} s{extra}"
+                      + (f" · {rec['error_tail'].splitlines()[0]}" if rec["status"] != "passed" and rec["error_tail"] else ""))
+    print(f"results: {results}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
