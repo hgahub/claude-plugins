@@ -1,8 +1,8 @@
 ---
 name: knowledge
-description: Use when a question touches the team's applications, their environments, ports, deployments, past issues or open decisions — and whenever something verified in a session should be written down for later ones. Reads and writes the shared hga knowledge base (default ~/.hga/knowledge), where every claim carries a date and a source. Triggers include "check the knowledge base", "what do we know about X", "what runs on staging", "what happened with issue 142", "write this down in the knowledge base", "record this finding". Works from any directory.
+description: Use when a question touches the team's applications, their environments, ports, deployments, past issues or open decisions — and whenever something verified in a session should be written down for later ones. Reads and writes the shared hga knowledge base (default ~/.hga/knowledge), where every claim carries a date and a source. Triggers include "check the knowledge base", "what do we know about X", "what runs on staging", "what happened with issue 142", "write this down in the knowledge base", "record this finding". Also tidies it on request — re-checks the pages due for review, merges duplicates, marks what is contradicted as stale, and lists every change — with triggers "tidy the knowledge base", "clean up the knowledge base", "dream", optionally for one app ("tidy the web-app pages"). Works from any directory.
 user-invocable: true
-argument-hint: "[topic or question, e.g. \"web-app export\" | \"staging ports\"]"
+argument-hint: "[topic or question, e.g. \"web-app export\" | \"staging ports\" | \"tidy [app]\"]"
 ---
 
 # Knowledge base
@@ -143,6 +143,55 @@ stay uncommitted.
 | 3 | the lock was not free in time | run again; if it persists, show the lock's owner line |
 | 4 | the commit failed (or someone committed by hand meanwhile — nothing is overwritten) | show git's error; for the latter, run again |
 | 5 | committed, but pull or push failed (a rebase conflict is aborted too) | say the change exists only on this machine; running again retries; resolve a conflict with the user |
+
+## Tidy
+
+Only on request ("tidy the knowledge base", "clean up the knowledge base", "dream"; "tidy the web-app pages" scopes
+it to one app) — never on a schedule or as a side effect of another task. It acts on what `validate_kb.py` only
+warns about, and it does not change `validate_kb.py`'s rules.
+
+1. **Pull:** `git -C "<knowledge_dir>" pull --ff-only --autostash --quiet`, as in Reading. If it fails, stop: a
+   tidy on an old copy re-dates claims someone else already changed.
+2. **The due list:** `python3 "$KB/validate_kb.py" "<knowledge_dir>"` — every `due for review` warning is a
+   candidate; with an app named, only that app's pages (`apps/<app>.md`, `workflow/<app>.md` and its topic files,
+   `notes/<app>-*.md`, and the canonical pages that name the app). Note the warning count: the report gives it
+   before and after.
+3. **Relatives:** read `map/<app>.md` for each candidate's app — the notes on the same issue or topic are where
+   duplicates and contradictions show up.
+4. **Re-check each page** against its own sources, in the evidence order above: the code at the default branch's
+   current SHA (`git ls-remote <repo> HEAD`, or the checkout after a fetch — say which), the issues and PRs it
+   names (`gh issue view` / `gh pr view`: state, merge commit), the running state only by read-only queries. Then
+   pick **one** outcome:
+   - **re-verified** — every claim you checked still holds: set `verified_at` to today and add a dated line to
+     `## Sources and verification` naming what you re-checked (SHA, URL or issue). A claim you could not check
+     keeps the page `partially_verified` and is named there — a new date covers only what you checked.
+   - **corrected** — a claim is wrong now: fix it, with a dated section that gives the old claim, the new one and
+     the evidence. Canonical pages (`apps/`, `environments/`, `architecture/`, `quality/`) change only this way —
+     append the dated section, never rewrite the old text in place.
+   - **merged** — two pages hold the same fact: the better-sourced one keeps it (with both sources), the other
+     replaces it with a `[[link]]` to the keeper. Delete a page only if it is an **exact duplicate** (same content,
+     nothing of its own), and list the deletion in the report.
+   - **stale** — the code, a merged PR or a newer note contradicts the page and there is nothing to correct it
+     with: `status: stale` and one line under the title saying why, with the evidence. The page stays; it is
+     history now.
+
+   Whatever the outcome, a page the tidy keeps ends with today's `verified_at` and a dated source line for what
+   was re-checked (SHA, URL or issue) — the date is the evidence of the re-check, not a reset of the old claims'.
+5. **Unbuilt is not wrong.** Never set `stale` because the code is missing for an intent whose `intent_status` is
+   `accepted` or `issue` while its issue is open, or for a plan, decision or follow-up that is not built yet:
+   re-check that the issue is still open (re-verified), or that it was dropped or closed unbuilt (corrected, with
+   the issue's state as the evidence).
+6. **Commit once:** every page touched, in one `kb_commit.py` call (it rebuilds the map, validates, commits and
+   pushes): `python3 "$KB/kb_commit.py" -C "<knowledge_dir>" -m "<app>: tidy" -- <every page touched>` —
+   `knowledge: tidy` when it spans several apps. Exit 1 means the tidy broke a page or a link: fix it and run
+   again; nothing is committed until `validate_kb.py` reports 0 errors.
+7. **Report** — every page touched, one row each, then the warning counts before and after and the commit SHA:
+
+   | Page | Outcome | Reason / evidence |
+   |---|---|---|
+   | `notes/web-app-142-csv-export.md` | re-verified | the export code unchanged at `a1b2c3d`; #142 closed by PR #150 |
+
+   A candidate you left as it was (its sources unreachable) is a row too, with the reason; its warning stays.
 
 ## Boundaries
 
