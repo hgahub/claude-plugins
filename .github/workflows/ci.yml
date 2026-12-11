@@ -65,3 +65,55 @@ jobs:
       - name: Generate the plugin's types (no API key, no model call)
         run: scripts/plugin-types.sh
       - run: npm run typecheck
+
+  analyzers:
+    # /hga:app-review's analyzer integrations against the real tools (#136): a flag or output-format change in a
+    # pinned version fails tests/py/test_app_review_real_tools.py here. The tools are built from their Go modules
+    # at the pinned tags (checked against the Go checksum database), with the version stamped the way their
+    # releases stamp it, because review.py reads the version from the tool's own output. Bump a version here and
+    # in plugins/hga/README.md ("What it runs") together.
+    name: App-review analyzers (real tools)
+    runs-on: ubuntu-24.04
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      BETTERLEAKS_VERSION: 1.10.1
+      OSV_SCANNER_VERSION: 2.7.1
+      SYFT_VERSION: 1.57.2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.15"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: false
+      - name: Restore the built analyzers
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/analyzers
+          key: analyzers-${{ runner.os }}-gitleaks${{ env.GITLEAKS_VERSION }}-betterleaks${{ env.BETTERLEAKS_VERSION }}-osv${{ env.OSV_SCANNER_VERSION }}-syft${{ env.SYFT_VERSION }}
+      - name: Build the pinned analyzers
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          GOBIN: ${{ github.workspace }}/../analyzers-bin
+          GOTOOLCHAIN: auto
+        run: |
+          go install -ldflags "-X github.com/zricethezav/gitleaks/v8/version.Version=v${GITLEAKS_VERSION}" \
+            "github.com/zricethezav/gitleaks/v8@v${GITLEAKS_VERSION}"
+          go install -ldflags "-X github.com/betterleaks/betterleaks/version.Version=v${BETTERLEAKS_VERSION}" \
+            "github.com/betterleaks/betterleaks@v${BETTERLEAKS_VERSION}"
+          go install "github.com/google/osv-scanner/v2/cmd/osv-scanner@v${OSV_SCANNER_VERSION}"
+          go install -ldflags "-X main.version=${SYFT_VERSION}" "github.com/anchore/syft/cmd/syft@v${SYFT_VERSION}"
+          mkdir -p ~/analyzers && mv "$GOBIN"/* ~/analyzers/
+      - run: echo "$HOME/analyzers" >> "$GITHUB_PATH"
+      - name: The analyzers review.py finds
+        run: python plugins/hga/skills/app-review/scripts/review.py tools
+      - run: python -m pip install pytest
+      - name: Real-tool tests (a missing tool fails)
+        env:
+          HGA_REAL_ANALYZERS: "1"
+        run: python -m pytest tests/py/test_app_review_real_tools.py -v -rs
