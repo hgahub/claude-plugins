@@ -60,14 +60,17 @@ maintainer accepted.
 
 - **DONE:** go on with step 8. Name the "not checked" and "deferred" criteria in the PR's "Review" section and in
   the report.
-- **NOT DONE:** a fix round for each concrete gap: step 5's gate, commit, push, and step 7's machine check again;
-  with a bot provider (standard, high), the bot's round on the new head too — step 8's check needs its clean
-  review of the head. Then start a **new** done reviewer on the new head. A verdict for an older head does not
-  count.
+- **NOT DONE:** a fix round for each concrete gap: step 5's gate, commit, push, step 7's machine check again, and
+  the class's local code-review round of the fix (step 8, point 1); with a bot provider (standard, high), the
+  bot's round on the new head too — step 8's check needs its clean review of the head. Then start a **new** done
+  reviewer on the new head. A verdict for an older head does not count, and a head already judged takes no other
+  verdict (`done-review` refuses it, exit 5): a second reviewer is no way past a NOT DONE. Before the fixes, check
+  the round limit below.
 - **The round limit** (`review.ask_after_rounds`, [review-rounds.md](review-rounds.md)) counts done-review rounds
   together with the review rounds. At the limit, ask the maintainer. They may accept a NOT DONE (their decision,
   never yours), and then record it: `HGA done-review … --accepted-by-maintainer` with the same answer file and the
-  `--head` it reviewed. That is no new round; the record keeps the reviewed head and adds the PR head the
+  `--head` it reviewed. It covers the PR's head at that moment: a later push needs a new done review. That is no
+  new round; the record keeps the reviewed head and adds the PR head the
   acceptance covers. The PR and the report then say which gaps were accepted.
 - **Low class and quick track:** one done review, no repeat. A NOT DONE still gets one fix round, and the review
   is not repeated: the verdict stands, so step 8 needs the maintainer's acceptance of the fixed head. Ask them,

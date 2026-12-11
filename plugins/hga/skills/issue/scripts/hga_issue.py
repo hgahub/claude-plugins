@@ -2704,13 +2704,16 @@ VERDICT_RE = re.compile(r"verdict\s*:\s*(done|not done)\s*\.?", re.I)
 UNCHECKED_RE = re.compile(r"^[\s>*_`#|-]*(?:\d+[.)]\s*)?C(\d+)\b[\s*_`]*[·|:\-–—]+[\s*_`]*not\s+checked\b", re.I | re.M)
 
 
-COULD_NOT_RE = re.compile(r"^[\s>*_`#-]*could\s+not\s+check\b[^:\n]*:(.*)$", re.I | re.M)
+# "Could not check: C2, C5" — only the list right after the colon, not criteria an explanation mentions
+COULD_NOT_RE = re.compile(r"^[\s>*_`#-]*could\s+not\s+check\b[^:\n]*:[\s*_`]*(C\d+(?:\s*(?:,|and)\s*C\d+)*)",
+                          re.I | re.M)
 
 
 def parse_done_review(text: str) -> tuple[str, bool, list[str]]:
     """(verdict, well-formed, unchecked criteria) from the reviewer's answer."""
-    # a code fence or a markup-only line is no line of the answer: a fenced reply keeps its verdict
-    lines = [t for t in (re.sub(r"\s+", " ", re.sub(r"[*_`#>~]", "", ln)).strip() for ln in text.splitlines()) if t]
+    # a code fence or a markup-only line is no line of the answer: a fenced reply keeps its verdict. A struck-out
+    # line (~~…~~) keeps its tildes, so it is no verdict line.
+    lines = [t for t in (re.sub(r"\s+", " ", re.sub(r"[*_`#>]", "", ln)).strip() for ln in text.splitlines()) if t]
     last = next((ln for ln in reversed(lines) if re.match(r"verdict\b", ln, re.I)), "")
     m = VERDICT_RE.fullmatch(last)
     verdict = m.group(1).upper() if m else "NOT DONE"
@@ -2757,7 +2760,7 @@ def cmd_done_review(a) -> int:
     try:
         view = pr_view(a.repo, a.pr)
     except (RuntimeError, SystemExit, KeyError, ValueError) as e:
-        print(f"done-review: cannot read PR #{a.pr}: {e or type(e).__name__}", file=sys.stderr)
+        print(f"done-review: cannot read PR #{a.pr}: {str(e) or type(e).__name__}", file=sys.stderr)
         return 4
     head = view.get("headRefOid") or ""
     if view.get("state") != "OPEN" or not head:
@@ -2779,6 +2782,11 @@ def cmd_done_review(a) -> int:
             print(f"done-review: no done review of {a.head[:7]} is recorded for PR #{a.pr}: nothing accepted — "
                   "record the reviewer's verdict first", file=sys.stderr)
             return 5
+        was = prev.get("accepted_head") if prev.get("accepted_by_maintainer") else None
+        if was and was != head:  # an acceptance covers the head the maintainer saw, never a later push
+            print(f"done-review: the maintainer accepted it for {was[:7]}, the PR's head is now {head[:7]}: "
+                  "nothing recorded — a new done review of the new head", file=sys.stderr)
+            return 5
     elif not head.startswith(a.head):
         print(f"done-review: the reviewer saw {a.head[:7]}, the PR's head is {head[:7]}: nothing recorded — "
               "review the current head", file=sys.stderr)
@@ -2788,11 +2796,17 @@ def cmd_done_review(a) -> int:
     if acceptance_only:  # the review's own run and rounds too: an acceptance moves no round into this run
         verdict, well_formed, unchecked = prev.get("verdict") or verdict, True, list(prev.get("unchecked") or [])
         rounds, run = prev.get("rounds") if isinstance(prev.get("rounds"), int) else 0, prev.get("run")
-    elif same and prev.get("head") == head:  # the same head recorded again (a retry): the same round
+    elif same and prev.get("head") == head:
+        # The same head again. A retry of the same verdict is the same round; another verdict for a head already
+        # judged is refused — a second reviewer is no way past a NOT DONE. Only a malformed answer may be replaced.
+        if prev.get("well_formed", True) and (verdict, unchecked) != (prev.get("verdict"), prev.get("unchecked")):
+            print(f"done-review: {head[:7]} already has a {prev.get('verdict')} verdict (round {prev.get('rounds')}): "
+                  "nothing recorded — a fix round and a new head, or the maintainer's acceptance", file=sys.stderr)
+            return 5
         rounds -= 1
     data["done_review"] = {
         "verdict": verdict, "head": prev.get("head") if acceptance_only else reviewed, "pr": a.pr,
-        "unchecked": unchecked, "rounds": rounds if acceptance_only else rounds + 1,
+        "unchecked": unchecked, "well_formed": well_formed, "rounds": rounds if acceptance_only else rounds + 1,
         "accepted_by_maintainer": bool(a.accepted_by_maintainer),
         **({"accepted_head": head} if a.accepted_by_maintainer else {}),
         "run": run, "at": _stamp(),

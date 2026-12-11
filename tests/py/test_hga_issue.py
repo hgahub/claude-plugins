@@ -1954,7 +1954,7 @@ def test_evidence_step8_bot_provider_needs_a_clean_review_of_the_head(hga, ev, t
 
 
 def test_evidence_step8_review_closed_by_the_maintainer(hga, ev, tmp_path, monkeypatch, capsys):
-    """Step 8.6: the maintainer closed the bot review; the follow-up issue stands for the clean review."""
+    """Step 8, point 5: the maintainer closed the bot review; the follow-up issue stands for the clean review."""
     write(tmp_path / "kb" / "hga.config.json", {"review": {"provider": "codex"}})
     hga.save_evidence("acme/web-app", 18, {**hga.load_evidence("acme/web-app", 18),
                                            "steps": {"7": {"ok": True, "at": "x", "facts": [], "pr": 7, "head": A}}})
@@ -1999,7 +1999,7 @@ def test_done_review_records_the_verdict_the_head_and_the_unchecked_criteria(hga
     assert rec["accepted_by_maintainer"] is False and rec["at"]
     assert "Done review: DONE · aaaaaaa · round 1 · not checked: C2, C3, C4" in capsys.readouterr().out
     # the same head recorded again (a retry) is the same round; a new head's review counts up
-    assert done_review(hga, tmp_path, "C1 · met · x\nverdict:   done") == 0
+    assert done_review(hga, tmp_path, text) == 0
     assert ev()["done_review"]["rounds"] == 1
     fake_gh(hga, monkeypatch, pr(B))
     assert done_review(hga, tmp_path, "C1 · met · x\nverdict:   done", head=B) == 0
@@ -2047,11 +2047,8 @@ def test_done_review_accepted_by_the_maintainer_is_recorded(hga, ev, tmp_path, m
     fake_gh(hga, monkeypatch, pr(A))
     text = "C4 · gap · no live run\nVERDICT: NOT DONE"
     assert done_review(hga, tmp_path, text) == 1
-    # the maintainer accepts the recorded verdict: no new review, so no new round
-    assert done_review(hga, tmp_path, text, "--accepted-by-maintainer") == 0
-    rec = ev()["done_review"]
-    assert (rec["verdict"], rec["accepted_by_maintainer"], rec["accepted_head"], rec["rounds"]) == ("NOT DONE", True, A, 1)
-    # low class: a fix round (head B) and no second review — the acceptance names the head it covers
+    # low class: a fix round (head B) and no second review — the maintainer accepts the recorded verdict for the
+    # fixed head: no new review, so no new round, and the acceptance names the head it covers
     fake_gh(hga, monkeypatch, pr(B), runs="lint\tcompleted\tsuccess\n")
     assert done_review(hga, tmp_path, text, "--accepted-by-maintainer", head=A) == 0
     rec = ev()["done_review"]
@@ -2861,3 +2858,38 @@ def test_the_done_review_prompt_has_the_partial_prs_deferred_scope():
     assert "Deliberately left for later in this PR:" in text
     assert "met | gap | not checked | deferred" in text
     assert 'only "not checked" or "deferred" does not make it' in text
+
+
+def test_a_judged_head_takes_no_other_verdict(hga, ev, tmp_path, monkeypatch, capsys):
+    fake_gh(hga, monkeypatch, pr(A))
+    assert done_review(hga, tmp_path, "C2 · gap · x\nVERDICT: NOT DONE") == 1
+    assert done_review(hga, tmp_path, "C2 · met · y\nVERDICT: DONE") == 5
+    assert ev()["done_review"]["verdict"] == "NOT DONE"
+    assert "already has a NOT DONE verdict" in capsys.readouterr().err
+
+
+def test_a_malformed_answer_may_be_replaced_on_the_same_head(hga, ev, tmp_path, monkeypatch):
+    fake_gh(hga, monkeypatch, pr(A))
+    assert done_review(hga, tmp_path, "C1 · met · x\nLooks done.") == 1
+    assert done_review(hga, tmp_path, "C1 · met · x\nVERDICT: DONE") == 0
+    assert (ev()["done_review"]["verdict"], ev()["done_review"]["rounds"]) == ("DONE", 1)
+
+
+def test_an_acceptance_does_not_move_to_a_later_push(hga, ev, tmp_path, monkeypatch, capsys):
+    fake_gh(hga, monkeypatch, pr(A))
+    assert done_review(hga, tmp_path, "VERDICT: NOT DONE") == 1
+    fake_gh(hga, monkeypatch, pr(B))
+    assert done_review(hga, tmp_path, "VERDICT: NOT DONE", "--accepted-by-maintainer") == 0
+    fake_gh(hga, monkeypatch, pr("c" * 40))
+    assert done_review(hga, tmp_path, "VERDICT: NOT DONE", "--accepted-by-maintainer") == 5
+    assert ev()["done_review"]["accepted_head"] == B
+    assert "accepted it for bbbbbbb" in capsys.readouterr().err
+
+
+def test_a_struck_out_verdict_is_no_verdict(hga):
+    assert hga.parse_done_review("C1 · gap · x\n~~VERDICT: DONE~~")[:2] == ("NOT DONE", False)
+
+
+def test_could_not_check_reads_only_its_list(hga):
+    assert hga.parse_done_review("Could not check: C2 (needs the browser that C1 sets up)\nVERDICT: DONE")[2] == ["C2"]
+    assert hga.parse_done_review("Could not check: C2, C5 and C7\nVERDICT: DONE")[2] == ["C2", "C5", "C7"]

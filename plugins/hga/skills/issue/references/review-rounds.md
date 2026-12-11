@@ -6,7 +6,8 @@ round (low, quick). Points 4 and 5 of step 8; the other points stay there.
 4. **Round limit — closing is the maintainer's decision.** The done review's rounds (point 6,
    [done-review.md](done-review.md)) count together with the review rounds. Ask with `AskUserQuestion` before the
    next fixes when `review-wait` reports round `review.ask_after_rounds` (default 5), when the review and done-review
-   rounds together reach it (`review-wait`'s round plus `done-review`'s), or from round 3 a round finds only minor
+   rounds together reach it (`review-wait`'s round, or with `local` the local review rounds, plus
+   `done-review`'s), or from round 3 a round finds only minor
    findings in earlier rounds' fixes. Give rounds, findings per round, severities, and since when they stopped
    shrinking. Options: "Close with a follow-up issue (Recommended)", "Fix this round, then close", "Continue until
    👍". (A PR that changes a test suite or measuring tool is the exception — its rounds can surface real bugs; say

@@ -322,7 +322,8 @@ Read `${CLAUDE_SKILL_DIR}/references/follow-ups.md` when a finding is to become 
    review of the new head; point 4's round limit counts these rounds too, and only the maintainer may accept a NOT
    DONE (`--accepted-by-maintainer`). Low class and quick track: one done review, no repeat.
 7. **Then:** `HGA risk … --pr …` ("Risk class", point 3); a risen track's gates come before step 9 — a quick
-   change that grew past small gets its bot round now.
+   change that grew past small gets its bot round now. A fix pushed in that round moves the head: point 6's done
+   review runs again on the new head.
 8. **Last action:** `HGA evidence <owner/repo> <n> --step 8 --pr <pr>` — the head is the one step 7's record or the
    last clean bot review saw, CI on it finished success / skipped / neutral, the done review judged that head DONE
    (or the maintainer accepted its NOT DONE), and with a bot (standard, high; not a
