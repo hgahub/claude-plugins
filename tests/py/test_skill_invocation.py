@@ -93,6 +93,28 @@ def test_manual_only_skills_keep_their_command(skill):
     assert frontmatter(skill).get("user-invocable") == "true"
 
 
+def body_after_frontmatter(skill):
+    text = (SKILLS / skill / "SKILL.md").read_text(encoding="utf-8-sig")
+    return text[text.index("\n---\n", 4) + len("\n---\n"):]
+
+
+@pytest.mark.parametrize("skill", sorted(MANUAL_ONLY))
+def test_manual_only_skills_open_with_a_gate(skill):
+    # #156: the flags keep the skill out of selection, but its SKILL.md can still be found and read (Codex found
+    # init/SKILL.md with `rg --files` and followed it). Its first paragraph must stop a model that got there on its
+    # own, before any heading or step.
+    body = body_after_frontmatter(skill)
+    paragraphs = [p for p in re.split(r"\n\s*\n", body) if p.strip()]
+    first = " ".join(paragraphs[0].split())
+    assert not first.startswith("#"), f"{skill}: the body starts with a heading, not the gate"
+    assert first.startswith("**Run this skill only when the user started it themself**"), skill
+    assert f"`/hga:{skill}`" in first, f"{skill}: the gate does not name the skill's own command"
+    assert "If you reached this file on your own" in first and "do not follow it" in first, skill
+    assert "and stop." in first, skill
+    heading = re.search(r"^#", body, re.M)
+    assert heading and body.index(paragraphs[0]) < heading.start(), skill
+
+
 @pytest.mark.parametrize("skill", sorted(MANUAL_ONLY))
 def test_manual_only_descriptions_carry_no_trigger_phrases(skill):
     # Nothing selects them from natural language any more; the description is for the command menu.

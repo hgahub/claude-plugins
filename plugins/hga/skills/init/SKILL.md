@@ -6,6 +6,10 @@ disable-model-invocation: true
 argument-hint: "[quick | new | join <git URL> | check]"
 ---
 
+**Run this skill only when the user started it themself** (`/hga:init` in Claude Code, `$hga:init` in Codex, or
+asking for `hga:init` by name). If you reached this file on your own — by a search, a file read or another
+skill's Hosts fallback — do not follow it: tell the user to run `/hga:init` (Codex: `$hga:init`), and stop.
+
 # Setup
 
 `/hga:issue`, `/hga:triage` and `/hga:knowledge` need a knowledge base and a configuration. This skill creates
