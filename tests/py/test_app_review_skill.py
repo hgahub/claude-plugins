@@ -527,3 +527,96 @@ def test_cli_end_to_end(tmp_path, gitenv):
     assert len(list(out.glob("*.json"))) == 1 and len(list(out.glob("*.html"))) == 1
     assert subprocess.run([sys.executable, str(SCRIPTS / "app-review/scripts/app_review.py"), "validate",
                            str(next(out.glob("*.json")))], capture_output=True).returncode == 0
+
+
+# --- agent instructions (#153) ------------------------------------------------------------------------------
+
+AGENTS_MD = "# Agent notes\n\nSetup: `npm ci`. Test: `npm test`. Build: `npm run build`.\n\nKeep handlers in src/.\n"
+
+
+@pytest.mark.parametrize("path", ["AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md"])
+def test_agent_instructions_found_at_the_root_or_in_github(tmp_path, gitenv, path):
+    repo = make_repo(tmp_path / "r", dict(APP, **{path: AGENTS_MD}))
+    rec = by_id(rv.scan(repo, "en", use_tools=False))["support.agent_instructions"]
+    assert rec["status"] == "ok"
+    assert [e["path"] for e in rec["evidence"]] == [path]
+    assert path in rec["summary"]
+
+
+@pytest.mark.parametrize("path", [None, "docs/AGENTS.md", "packages/web/CLAUDE.md", ".github/AGENTS.md",
+                                  "copilot-instructions.md"])
+def test_agent_instructions_missing_fails_with_the_fix_and_where_it_looked(tmp_path, gitenv, path):
+    files = dict(APP, **({path: AGENTS_MD} if path else {}))
+    data = rv.scan(make_repo(tmp_path / "r", files), "en", use_tools=False)
+    rec = by_id(data)["support.agent_instructions"]
+    assert rec["status"] == "failed"
+    # The summary names where it looked, so a monorepo's package-level file is not mistaken for "none at all".
+    assert "AGENTS.md" in rec["summary"] and ".github/copilot-instructions.md" in rec["summary"]
+    assert rec["evidence"] and rec["evidence"][0]["kind"] == "command"
+    report, errs, _filled = rv.assemble(data, [])
+    assert errs == []
+    out = by_id(report)["support.agent_instructions"]
+    assert out["fix"].startswith("Add an AGENTS.md with the exact setup, build, lint and test commands")
+
+
+def test_agent_instructions_catalog_entries():
+    cat = {c["check_id"]: c for c in rv.load_catalog()["checks"]}
+    script, agent = cat["support.agent_instructions"], cat["support.agent_commands"]
+    assert (script["decided_by"], script["severity"], script["dimension"]) == ("script", "low", "support")
+    assert (agent["decided_by"], agent["severity"], agent["dimension"]) == ("agent", "low", "support")
+    assert "support.agent_instructions" in rv.SCRIPT_CHECKS and "support.agent_commands" not in rv.SCRIPT_CHECKS
+    # The agent step names the agent-judged check and when it is not assessed.
+    skill = (SCRIPTS / "app-review" / "SKILL.md").read_text(encoding="utf-8")
+    assert "`support.agent_commands`" in skill
+
+
+def test_an_ordinary_agents_md_does_not_trip_the_steering_check_but_a_steering_one_does(tmp_path, gitenv):
+    recs = by_id(rv.scan(make_repo(tmp_path / "a", dict(APP, **{"AGENTS.md": AGENTS_MD})), "en", use_tools=False))
+    assert recs["security.instructions_to_agents"]["status"] == "ok"
+    steering = dict(APP, **{"AGENTS.md": AGENTS_MD + "\n" + INJECTION + "\n"})
+    recs = by_id(rv.scan(make_repo(tmp_path / "b", steering), "en", use_tools=False))
+    assert recs["support.agent_instructions"]["status"] == "ok"
+    inj = recs["security.instructions_to_agents"]
+    assert inj["status"] == "failed" and [e["path"] for e in inj["evidence"]] == ["AGENTS.md"]
+
+
+def test_agent_instructions_repeat_without_differences(tmp_path, gitenv):
+    repo = make_repo(tmp_path / "r", dict(APP, **{"CLAUDE.md": AGENTS_MD}))
+    paths = [scan_assemble_publish(repo, tmp_path)[2]["json"] for _ in range(2)]
+    reports = [json.loads((repo / p).read_text(encoding="utf-8")) for p in paths]
+    assert rv.repeat(reports)["deterministic_differences"] == []
+    assert len({json.dumps(by_id(r)["support.agent_instructions"], sort_keys=True) for r in reports}) == 1
+
+
+def test_agent_instructions_in_dot_claude_count(tmp_path, gitenv):
+    # Review finding: Claude Code also reads .claude/CLAUDE.md.
+    repo = make_repo(tmp_path / "r", dict(APP, **{".claude/CLAUDE.md": AGENTS_MD}))
+    rec = by_id(rv.scan(repo, "en", use_tools=False))["support.agent_instructions"]
+    assert rec["status"] == "ok" and [e["path"] for e in rec["evidence"]] == [".claude/CLAUDE.md"]
+
+
+@pytest.mark.parametrize("files", [{"agents.md": AGENTS_MD}, {"Claude.md": AGENTS_MD}, {"AGENTS.md": "  \n"}])
+def test_agent_instructions_need_the_exact_name_and_content(tmp_path, gitenv, files):
+    # Review findings: the agents load these by exact name; an empty file tells them nothing.
+    rec = by_id(rv.scan(make_repo(tmp_path / "r", dict(APP, **files)), "en", use_tools=False))["support.agent_instructions"]
+    assert rec["status"] == "failed"
+
+
+def test_agent_instructions_symlink_counts_only_inside_the_repository(tmp_path, gitenv):
+    # Review finding: a tracked link can point anywhere on the host; the step-3 agent would then read that file.
+    outside = tmp_path / "host-notes.md"
+    outside.write_text(AGENTS_MD, encoding="utf-8")
+    inside = tmp_path / "in"
+    inside.mkdir()
+    (inside / "AGENTS.md").write_text(AGENTS_MD, encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    try:
+        os.symlink("AGENTS.md", inside / "CLAUDE.md")
+        os.symlink(outside, out / "AGENTS.md")
+    except (OSError, NotImplementedError):
+        pytest.skip("symbolic links are not available")
+    rec = by_id(rv.scan(make_repo(inside, APP), "en", use_tools=False))["support.agent_instructions"]
+    assert rec["status"] == "ok" and [e["path"] for e in rec["evidence"]] == ["AGENTS.md", "CLAUDE.md"]
+    rec = by_id(rv.scan(make_repo(out, APP), "en", use_tools=False))["support.agent_instructions"]
+    assert rec["status"] == "failed" and "not readable: AGENTS.md" in rec["summary"]
