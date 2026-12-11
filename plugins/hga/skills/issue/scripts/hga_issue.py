@@ -2796,14 +2796,16 @@ def cmd_done_review(a) -> int:
     if acceptance_only:  # the review's own run and rounds too: an acceptance moves no round into this run
         verdict, well_formed, unchecked = prev.get("verdict") or verdict, True, list(prev.get("unchecked") or [])
         rounds, run = prev.get("rounds") if isinstance(prev.get("rounds"), int) else 0, prev.get("run")
-    elif same and prev.get("head") == head:
-        # The same head again. A retry of the same verdict is the same round; another verdict for a head already
-        # judged is refused — a second reviewer is no way past a NOT DONE. Only a malformed answer may be replaced.
+    elif prev.get("pr") == a.pr and prev.get("head") == head:
+        # The same head again, in any run: a verdict is about a commit. Another verdict for a head already judged
+        # is refused — a second reviewer, or a new run, is no way past a NOT DONE. Only a malformed answer may be
+        # replaced. A retry of the same verdict in the same run is the same round; in a new run it is this run's.
         if prev.get("well_formed", True) and (verdict, unchecked) != (prev.get("verdict"), prev.get("unchecked")):
             print(f"done-review: {head[:7]} already has a {prev.get('verdict')} verdict (round {prev.get('rounds')}): "
                   "nothing recorded — a fix round and a new head, or the maintainer's acceptance", file=sys.stderr)
             return 5
-        rounds -= 1
+        if same:
+            rounds -= 1
     data["done_review"] = {
         "verdict": verdict, "head": prev.get("head") if acceptance_only else reviewed, "pr": a.pr,
         "unchecked": unchecked, "well_formed": well_formed, "rounds": rounds if acceptance_only else rounds + 1,

@@ -2893,3 +2893,19 @@ def test_a_struck_out_verdict_is_no_verdict(hga):
 def test_could_not_check_reads_only_its_list(hga):
     assert hga.parse_done_review("Could not check: C2 (needs the browser that C1 sets up)\nVERDICT: DONE")[2] == ["C2"]
     assert hga.parse_done_review("Could not check: C2, C5 and C7\nVERDICT: DONE")[2] == ["C2", "C5", "C7"]
+
+
+def test_a_new_run_does_not_replace_a_judged_heads_verdict(hga, ev, tmp_path, monkeypatch, capsys):
+    fake_gh(hga, monkeypatch, pr(A))
+    state = hga.state_file("acme/web-app", 18)
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(json.dumps({"startedAt": 1000}), encoding="utf-8")
+    assert done_review(hga, tmp_path, "C2 · gap · x\nVERDICT: NOT DONE") == 1
+    state.write_text(json.dumps({"startedAt": 2000}), encoding="utf-8")
+    assert done_review(hga, tmp_path, "C2 · met · y\nVERDICT: DONE") == 5
+    rec = ev()["done_review"]
+    assert (rec["verdict"], rec["run"], rec["rounds"]) == ("NOT DONE", 1000, 1)
+    assert "already has a NOT DONE verdict" in capsys.readouterr().err
+    # the same verdict recorded in the new run is that run's first round
+    assert done_review(hga, tmp_path, "C2 · gap · x\nVERDICT: NOT DONE") == 1
+    assert (ev()["done_review"]["run"], ev()["done_review"]["rounds"]) == (2000, 1)
