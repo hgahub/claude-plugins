@@ -44,19 +44,25 @@ maintainer accepted.
    ```
 
 3. **Record it:** save the subagent's answer as it came to a scratch file, then
-   `HGA done-review <owner/repo> <n> --pr <pr> --file <the file>`. It stores the verdict with the PR's head, the
-   criteria the answer says were not checked, and the round, in the issue's evidence record. A last line that is
-   not exactly one of the two verdicts counts as NOT DONE.
+   `HGA done-review <owner/repo> <n> --pr <pr> --head <the head SHA you gave it> --file <the file>`. It stores the
+   verdict with the reviewed head, the criteria whose status says "not checked", and the round (counted within
+   this run and PR) in the issue's evidence record. A head that is no longer the PR's is refused (exit 5): a
+   verdict on a commit nobody reviewed never stands. A last line that is not exactly one of the two verdicts
+   counts as NOT DONE.
 
 ## After the verdict
 
 - **DONE:** go on with step 8. Name the "not checked" criteria in the PR's "Review" section and in the report.
-- **NOT DONE:** a fix round for each concrete gap: step 5's gate, commit, push, and step 7's machine check again.
-  Then start a **new** done reviewer on the new head. A verdict for an older head does not count.
+- **NOT DONE:** a fix round for each concrete gap: step 5's gate, commit, push, and step 7's machine check again;
+  with a bot provider (standard, high), the bot's round on the new head too — step 8's check needs its clean
+  review of the head. Then start a **new** done reviewer on the new head. A verdict for an older head does not
+  count.
 - **The round limit** (`review.ask_after_rounds`, [review-rounds.md](review-rounds.md)) counts done-review rounds
   together with the review rounds. At the limit, ask the maintainer. They may accept a NOT DONE (their decision,
-  never yours), and then record it: `HGA done-review … --accepted-by-maintainer` with the same answer file. The PR
-  and the report then say which gaps were accepted.
+  never yours), and then record it: `HGA done-review … --accepted-by-maintainer` with the same answer file and the
+  `--head` it reviewed. That is no new round; the record keeps the reviewed head and adds the PR head the
+  acceptance covers. The PR and the report then say which gaps were accepted.
 - **Low class and quick track:** one done review, no repeat. A NOT DONE still gets one fix round, and the review
-  is not repeated: the verdict stands, so step 8 needs the maintainer's acceptance. Ask them. **Standard and
-  high:** repeat after each fix round, under the round limit.
+  is not repeated: the verdict stands, so step 8 needs the maintainer's acceptance of the fixed head. Ask them,
+  naming the gaps, the fix and that no reviewer saw the fixed head; on their yes, record it as above (`--head` the
+  reviewed one). **Standard and high:** repeat after each fix round, under the round limit.

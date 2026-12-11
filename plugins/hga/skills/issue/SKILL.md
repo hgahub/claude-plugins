@@ -315,10 +315,12 @@ Read `${CLAUDE_SKILL_DIR}/references/follow-ups.md` when a finding is to become 
 6. **Done review — every class, after the review rounds:** read `${CLAUDE_SKILL_DIR}/references/done-review.md`.
    A subagent with a fresh context (the Agent tool, not a fork) checks the PR's head against the issue's
    acceptance criteria, one line per criterion, and ends with `VERDICT: DONE` or `VERDICT: NOT DONE`; save its
-   answer to a scratch file and record it with `HGA done-review <owner/repo> <n> --pr <pr> --file <answer>`.
-   NOT DONE → a fix round (step 5's gate, commit, push, step 7's machine check), then a new done review of the new
-   head; point 4's round limit counts these rounds too, and only the maintainer may accept a NOT DONE
-   (`--accepted-by-maintainer`). Low class and quick track: one done review, no repeat.
+   answer to a scratch file and record it with
+   `HGA done-review <owner/repo> <n> --pr <pr> --head <the SHA you gave it> --file <answer>` (a head that is no
+   longer the PR's is refused: review the current one). NOT DONE → a fix round (step 5's gate, commit, push, step
+   7's machine check; with a bot, its round on the new head — `bot_review_clean` needs it too), then a new done
+   review of the new head; point 4's round limit counts these rounds too, and only the maintainer may accept a NOT
+   DONE (`--accepted-by-maintainer`). Low class and quick track: one done review, no repeat.
 7. **Then:** `HGA risk … --pr …` ("Risk class", point 3); a risen track's gates come before step 9 — a quick
    change that grew past small gets its bot round now.
 8. **Last action:** `HGA evidence <owner/repo> <n> --step 8 --pr <pr>` — the head is the one step 7's record or the
