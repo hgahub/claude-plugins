@@ -3139,7 +3139,13 @@ def cmd_done_review(a) -> int:
     elif prev.get("pr") == a.pr and prev.get("head") == head:
         # The same head again, in any run: a verdict is about a commit. Another verdict for a head already judged
         # is refused — a second reviewer, or a new run, is no way past a NOT DONE. Only a malformed answer may be
-        # replaced. A retry of the same verdict in the same run is the same round; in a new run it is this run's.
+        # replaced, and never replaces a well-formed verdict (#148): recorded, it would let a DONE through next. A
+        # retry of the same verdict in the same run is the same round; in a new run it is this run's.
+        if prev.get("well_formed", True) and not well_formed:
+            print(f"done-review: {head[:7]} already has a {prev.get('verdict')} verdict (round {prev.get('rounds')}), "
+                  "and the answer's last line is not VERDICT: DONE or VERDICT: NOT DONE: nothing recorded",
+                  file=sys.stderr)
+            return 5
         if prev.get("well_formed", True) and (verdict, unchecked) != (prev.get("verdict"), prev.get("unchecked")):
             print(f"done-review: {head[:7]} already has a {prev.get('verdict')} verdict (round {prev.get('rounds')}): "
                   "nothing recorded — a fix round and a new head, or the maintainer's acceptance", file=sys.stderr)

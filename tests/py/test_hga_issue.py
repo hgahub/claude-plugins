@@ -2995,6 +2995,26 @@ def test_a_malformed_answer_may_be_replaced_on_the_same_head(hga, ev, tmp_path, 
     assert (ev()["done_review"]["verdict"], ev()["done_review"]["rounds"]) == ("DONE", 1)
 
 
+def test_a_malformed_retry_does_not_open_a_well_formed_not_done(hga, ev, tmp_path, monkeypatch, capsys):
+    # #148: a malformed retry recorded as well_formed False let a DONE through on the same head.
+    fake_gh(hga, monkeypatch, pr(A))
+    assert done_review(hga, tmp_path, "VERDICT: NOT DONE") == 1
+    before = dict(ev()["done_review"])
+    assert done_review(hga, tmp_path, "VERDICT: NOT DONE (C1 missing)") == 5
+    assert "already has a NOT DONE verdict" in capsys.readouterr().err
+    assert ev()["done_review"] == before
+    assert (ev()["done_review"]["well_formed"], ev()["done_review"]["rounds"]) == (True, 1)
+    assert done_review(hga, tmp_path, "VERDICT: DONE") == 5
+    assert ev()["done_review"]["verdict"] == "NOT DONE"
+
+
+def test_a_malformed_retry_does_not_replace_a_well_formed_done(hga, ev, tmp_path, monkeypatch):
+    fake_gh(hga, monkeypatch, pr(A))
+    assert done_review(hga, tmp_path, "VERDICT: DONE") == 0
+    assert done_review(hga, tmp_path, "Looks done.") == 5
+    assert (ev()["done_review"]["verdict"], ev()["done_review"]["well_formed"]) == ("DONE", True)
+
+
 def test_an_acceptance_does_not_move_to_a_later_push(hga, ev, tmp_path, monkeypatch, capsys):
     fake_gh(hga, monkeypatch, pr(A))
     assert done_review(hga, tmp_path, "VERDICT: NOT DONE") == 1
