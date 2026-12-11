@@ -1,7 +1,8 @@
 ---
 name: dashboard
-description: Use when someone wants to see how the hga issue runs went — a portfolio across repositories, lead times, elapsed time per section, tokens, an API-price cost estimate, review rounds, risk classes, aborted runs, plan usage — across repositories and over a period. Aggregates the knowledge base's metrics records (written by /hga:issue step 12) with `hga_issue.py metrics`, then creates a claude.ai Data artifact (the type formerly called Dashboard) on first use or refreshes the existing one with the new rows. Triggers include "hga dashboard", "metrics dashboard", "how fast do we solve issues", "how many tokens did the issues take", "compare the repositories", "portfolio view", "refresh the dashboard", "show the issue metrics".
+description: Use when someone wants to see how the hga issue runs went — a portfolio across repositories, lead times, elapsed time per section, tokens, an API-price cost estimate, review rounds, risk classes, aborted runs, plan usage — across repositories and over a period. Aggregates the knowledge base's metrics records (written by /hga:issue step 12) with `hga_issue.py metrics`, then creates a claude.ai Data artifact (the type formerly called Dashboard) on first use or refreshes the existing one with the new rows.
 user-invocable: true
+disable-model-invocation: true
 argument-hint: "[refresh]"
 ---
 

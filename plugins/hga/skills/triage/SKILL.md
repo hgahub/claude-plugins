@@ -40,7 +40,9 @@ The same files run under Claude Code and Codex; nothing here is copied per host.
 - **Other skills:** `hga:<name>` (or `/hga:<name>`) is a skill of this plugin. Load it the way the host loads
   skills (Claude Code: the Skill tool); otherwise read `<root>/skills/<name>/SKILL.md` and follow it. A command this
   skill gives the user as `/hga:<name> …` is a Claude Code slash command; Codex has none for skills, so there give
-  it as `$hga:<name> …` (the `$` skill picker), or as plain text: "use hga:<name> …".
+  it as `$hga:<name> …` (the `$` skill picker), or as plain text: "use hga:<name> …". `hga:init` and
+  `hga:dashboard` start only by the user's own command: never load them or follow their SKILL.md yourself;
+  give the user the command instead (`/hga:init …`; Codex: `$hga:init …`).
 - **Claude Code only:** `/hga:issue`, `/hga:dashboard`, the panes and the band (the `mcp__hga__*` tools) and
   triage branch D. On another host, where this skill reaches one, say in one line that it runs only under Claude
   Code and give the command to run there (for example `/hga:issue <issue URL>`), then go on with the rest or stop

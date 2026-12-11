@@ -1,7 +1,8 @@
 ---
 name: init
-description: Use to set up the hga plugin on a machine or for a team — check the prerequisites, create a new knowledge base (local folder, optionally a private GitHub repository) or join the team's existing one, and write the team and user configuration (language, time zone, GitHub project board, closing, Slack channel, review provider, parallel limits, live-test browser, risk-class patterns), and write a short usage guide in the team's language (a knowledge base page, optionally a Docs copy). `quick` sets up a local knowledge base with the defaults and at most two questions; a later run offers the choices it skipped. Also re-run it to check or repair a setup. Triggers include "set up hga", "quick setup", "hga init quick", "initialize the knowledge base", "hga init", "join our knowledge base", "configure the issue workflow", "change the review provider".
+description: Use to set up the hga plugin on a machine or for a team — check the prerequisites, create a new knowledge base (local folder, optionally a private GitHub repository) or join the team's existing one, and write the team and user configuration (language, time zone, GitHub project board, closing, Slack channel, review provider, parallel limits, live-test browser, risk-class patterns), and write a short usage guide in the team's language (a knowledge base page, optionally a Docs copy). `quick` sets up a local knowledge base with the defaults and at most two questions; a later run offers the choices it skipped. Also re-run it to check or repair a setup.
 user-invocable: true
+disable-model-invocation: true
 argument-hint: "[quick | new | join <git URL> | check]"
 ---
 
@@ -42,7 +43,9 @@ The same files run under Claude Code and Codex; nothing here is copied per host.
 - **Other skills:** `hga:<name>` (or `/hga:<name>`) is a skill of this plugin. Load it the way the host loads
   skills (Claude Code: the Skill tool); otherwise read `<root>/skills/<name>/SKILL.md` and follow it. A command this
   skill gives the user as `/hga:<name> …` is a Claude Code slash command; Codex has none for skills, so there give
-  it as `$hga:<name> …` (the `$` skill picker), or as plain text: "use hga:<name> …".
+  it as `$hga:<name> …` (the `$` skill picker), or as plain text: "use hga:<name> …". `hga:init` and
+  `hga:dashboard` start only by the user's own command: never load them or follow their SKILL.md yourself;
+  give the user the command instead (`/hga:init …`; Codex: `$hga:init …`).
 - **Claude Code only:** `/hga:issue`, `/hga:dashboard`, the panes and the band (the `mcp__hga__*` tools) and
   triage branch D. On another host, where this skill reaches one, say in one line that it runs only under Claude
   Code and give the command to run there (for example `/hga:issue <issue URL>`), then go on with the rest or stop
