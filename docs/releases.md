@@ -79,6 +79,30 @@ claude plugin install hga@hga-plugins
 A marketplace declared for a project (`--scope project`, in a committed `.claude/settings.json`) is moved with
 `--scope project` on all three commands, once, by one person, who commits the changed settings file.
 
+A marketplace declared in a settings file's `extraKnownMarketplaces` (user, project or managed settings) cannot
+be moved with these commands: the settings declare the old source again, and an `add` from another source fails
+with "its source doesn't match its extraKnownMarketplaces entry". Change the entry first, then add it again.
+That `add` matches the entry and replaces the marketplace's clone. The plugin stays installed and needs no
+reinstall:
+
+```json
+"extraKnownMarketplaces": {
+  "hga-plugins": {
+    "source": { "source": "github", "repo": "hgahub/hga-plugins", "ref": "stable" }
+  }
+}
+```
+
+```sh
+claude plugin marketplace add hgahub/hga-plugins#stable
+```
+
+Between the two steps the marketplace disappears from the CLI (`claude plugin marketplace update hga-plugins`
+answers "Marketplace 'hga-plugins' not found"), because its recorded source no longer matches the entry. The
+`add` brings it back. Tried with Claude Code 2.1.336 on Windows 11 on 2026-12-11, moving a user-settings entry
+from `hgahub/claude-plugins` to `hgahub/hga-plugins`. A managed-settings entry is changed by whoever manages
+it.
+
 ## Repository rename
 
 On 2026-12-09 the repository was renamed in place from `https://github.com/hgahub/claude-plugins` to
@@ -90,7 +114,8 @@ An existing installation needs nothing: GitHub redirects the old slug, for HTTPS
 Code 2.1.336 on Windows 11: with the marketplace still recorded as `hgahub/claude-plugins#stable` and its clone's
 remote on the old URL, `claude plugin update hga@hga-plugins` refreshed the marketplace and ran without an error.
 New installations use `claude plugin marketplace add hgahub/hga-plugins#stable`. Moving an old installation to
-the new slug is optional; the commands are the ones above.
+the new slug is optional; the commands are the ones above, or, for a marketplace declared in
+`extraKnownMarketplaces`, the settings change and `add` described there.
 
 The redirect lasts only while nothing else takes the old name. To recover:
 
