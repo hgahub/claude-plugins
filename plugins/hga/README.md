@@ -51,7 +51,7 @@ Entry points for setting up the plugin, starting work and inspecting results. Tr
 | [`/hga:triage [issue]`](skills/triage/SKILL.md) | Vets an issue (five questions), finalizes it for implementation, picks the next one, launches a parallel implementation session |
 | [`/hga:issue <issue>`](skills/issue/SKILL.md) | Claim (Slack or GitHub, read back: the earliest claim wins) → In Progress → worktree → build and test, live test in the browser (with a tester's verdict and fix rounds) → PR → review → In review → cleanup → knowledge base → report, on a verified checklist |
 | [`/hga:app-review [path] [--language en\|hu]`](skills/app-review/SKILL.md) | Reviews a checkout of your own application on eleven dimensions (architecture, security, functionality, hidden functions, competitors, performance, reliability, privacy, support, hidden costs, exit) from a catalog of yes/no checks: a scan of the tracked files and git history, the installed analyzers (OSV-Scanner, Gitleaks or Betterleaks, Syft — it installs none), the repository's own test, build and benchmark commands after your approval (the app is never started), and a web search for alternatives after you approve the phrase. Writes an interactive HTML and a JSON report into the repository's `.hga/app-review/` (nothing else), with a level per dimension and no overall score, fix suggestions, the comparison with the previous report, and a handoff of the critical findings to `/hga:intent`. Needs no hga setup; runs under Codex too |
-| [`/hga:dashboard [refresh]`](skills/dashboard/SKILL.md) | A claude.ai Dashboard over the metrics records: lead time, elapsed per section, tokens and an API-price cost estimate per section and model, review rounds, the account's five-hour usage — filterable by repository and period; creates it on first use, refreshes it afterwards |
+| [`/hga:dashboard [refresh]`](skills/dashboard/SKILL.md) | A claude.ai Dashboard over the metrics records: a portfolio across repositories, lead time, elapsed per section, tokens and an API-price cost estimate per section and model, review rounds, the account's five-hour usage — filterable by repository and period; creates it on first use, refreshes it afterwards |
 
 ### Model-invoked
 
@@ -401,6 +401,11 @@ run), `kind=section` (one per run and section) and `kind=model` (one per run, se
 up to their run, models to their section. `--cost` adds `api_cost_usd_est`: the tokens at Anthropic API list
 prices from a small table in the script — an estimate of what they would cost on the API, **not** what a Claude
 subscription costs.
+
+`hga_issue.py metrics --by repo [--cost] [--format text|json|csv]` is the **portfolio**: one line per
+repository and a last `(all)` line — runs, finished, abort rate, median and p90 lead time without pauses,
+median active time, median and total tokens, median review rounds, the share of runs with 2+ rounds (rework
+rate), first and last start date, and the API-price estimate. It takes the same filters.
 
 [`/hga:dashboard`](skills/dashboard/SKILL.md) uploads those rows (CSV) to a claude.ai **Data** artifact (the type was called Dashboard before) as an attached file: tiles,
 lead time per issue by difficulty (without pauses by default — `lead_s` = `wall_s` − `pause_s`, so a machine

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from conftest import load
-from test_knowledge import page
+from test_knowledge import page, with_bom
 
 kbc = load("kb_commit", "knowledge/scripts/kb_commit.py")
 
@@ -68,6 +68,15 @@ def test_commits_the_note_and_its_map_page(kb, capsys):
     assert kbc.main(["-C", str(kb), "-m", "again", n]) == 0
     assert git(kb, "rev-parse", "HEAD") == head
     assert "nothing to commit" in capsys.readouterr().out
+
+
+def test_commits_a_note_that_starts_with_a_bom(kb):
+    # #124: validation saw `missing frontmatter` and refused the commit
+    n = note(kb, "web-app-7-bom", "web-app #7: bom")
+    with_bom(kb / n)
+    assert kbc.main(["-C", str(kb), "-m", "web-app: bom (#7)", n]) == 0
+    assert sorted(committed(kb)) == ["map/web-app.md", n]
+    assert "| [[web-app-7-bom]] web-app #7: bom |" in (kb / "map" / "web-app.md").read_text(encoding="utf-8")
 
 
 def test_run_marker_then_the_record_replacing_it(kb):

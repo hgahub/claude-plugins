@@ -57,7 +57,7 @@ def _knowledge_dir(path: Path, relative_to: Path | None = None, strict: bool = F
     """The file's `knowledge_dir`. strict (the project file): an unreadable or malformed file stops the script, as
     `hga_issue.py config` does, instead of falling back to another knowledge base."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))  # a BOM reads like none (#134)
         if not isinstance(data, dict):
             raise ValueError("not a JSON object")
     except FileNotFoundError:

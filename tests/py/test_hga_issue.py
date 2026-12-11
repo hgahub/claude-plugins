@@ -941,6 +941,16 @@ def test_metrics_skips_unknown_schemas_and_bad_files(hga, tmp_path, capsys):
     assert "API list prices" not in err
 
 
+def test_metrics_reads_a_record_that_starts_with_a_bom(hga, tmp_path, capsys):
+    # #124: validate_kb.py accepts such a record, so the dashboard must not skip it
+    path = tmp_path / "kb" / "metrics" / "acme" / "web-app" / "7-20261001T070000Z.json"
+    write(path, a_record())
+    path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+    rows, err = metrics_out(hga, capsys)
+    assert [r["issue"] for r in rows if r["kind"] == "run"] == [7]
+    assert "skipped" not in err
+
+
 def test_metrics_period_filter(hga, tmp_path, capsys):
     metrics_kb(tmp_path)
     rows, _ = metrics_out(hga, capsys, "--since", "2026-10-01", "--until", "2026-10-01")
@@ -1155,6 +1165,11 @@ def test_metrics_start_marker_is_replaced_by_the_record(hga, tmp_path, monkeypat
     assert "already exists" in capsys.readouterr().err
     assert json.loads(open(path, encoding="utf-8").read())["stage"] == "recorded"
     assert len(list((tmp_path / "kb" / "metrics").rglob("*.json"))) == 1
+    # #124: the same with a record that starts with a BOM (validate_kb.py accepts one)
+    Path(path).write_bytes(b"\xef\xbb\xbf" + Path(path).read_bytes())
+    assert hga.main(["metrics-start", "acme/web-app", "18"]) == 0
+    assert "already exists" in capsys.readouterr().err
+    assert json.loads(Path(path).read_text(encoding="utf-8-sig"))["stage"] == "recorded"
 
 
 def test_metrics_start_needs_the_state_file(hga, tmp_path, monkeypatch, capsys):
@@ -2461,3 +2476,139 @@ def test_rest_fallback_requests_copilot_by_its_account(hga, tmp_path, monkeypatc
     gh.accepts_reviewers = []
     assert hga.main(["review-request", "acme/web-app", "9"]) == 4
     assert "did not add copilot-pull-request-reviewer[bot]" in capsys.readouterr().err
+
+
+# --- #134: configuration files that start with a UTF-8 BOM ----------------------------------------------------------
+
+def _config_layer(layer, tmp_path, monkeypatch):
+    """Writes one configuration layer (without a BOM) and returns its file."""
+    if layer == "user":
+        f = tmp_path / "user.json"
+        write(f, {"language": "de", "review": {"provider": "codex"}})
+    elif layer == "team":
+        f = tmp_path / "kb" / "hga.config.json"
+        write(f, {"language": "hu", "parallel": {"max_per_repo": 4}})
+    else:
+        monkeypatch.delenv("HGA_KNOWLEDGE_DIR")
+        write(tmp_path / "team-kb" / "hga.config.json", {"language": "fr"})
+        f = tmp_path / "proj" / ".hga" / "config.json"
+        write(f, {"knowledge_dir": "../team-kb"})
+        monkeypatch.setenv("HGA_PROJECT_CONFIG", str(f))
+    return f
+
+
+@pytest.mark.parametrize("layer", ["user", "team", "project"])
+def test_a_configuration_with_a_bom_reads_like_one_without(hga, tmp_path, monkeypatch, capsys, layer):
+    # #134: Windows PowerShell 5.1 and Codex on Windows write a BOM; `json.load` refused it ("Unexpected UTF-8 BOM")
+    from test_knowledge import with_bom
+    f = _config_layer(layer, tmp_path, monkeypatch)
+    assert hga.main(["config"]) == 0
+    plain = capsys.readouterr().out
+    with_bom(f)
+    hga.CFG = {}
+    assert hga.main(["config"]) == 0
+    assert capsys.readouterr().out == plain
+    want = {"user": "de", "team": "hu", "project": "fr"}[layer]
+    assert json.loads(plain)["language"] == want, "the layer was read"
+
+
+def test_doctor_reads_team_and_user_configurations_with_a_bom(hga, tmp_path, capsys):
+    from test_knowledge import with_bom
+    write(tmp_path / "kb" / "hga.config.json", {"schema": hga.CONFIG_SCHEMA + 1, "language": "en"})
+    write(tmp_path / "user.json", {"schema": "1", "knowledge_dir": str(tmp_path / "kb")})
+
+    def schema_lines():
+        hga.CFG = {}
+        assert hga.main(["doctor"]) == 1
+        out = capsys.readouterr().out
+        assert "invalid JSON" not in out
+        return [ln for ln in out.splitlines() if "configuration schema" in ln]
+
+    plain = schema_lines()
+    assert len(plain) == 2, plain
+    with_bom(tmp_path / "kb" / "hga.config.json")
+    with_bom(tmp_path / "user.json")
+    assert schema_lines() == plain
+
+
+def test_a_malformed_configuration_still_stops_config(hga, tmp_path, capsys):
+    from test_knowledge import BOM
+    (tmp_path / "user.json").write_text('{"language": "en",}', encoding="utf-8")
+    with pytest.raises(SystemExit, match="invalid JSON in"):
+        hga.main(["config"])
+    (tmp_path / "user.json").write_bytes(BOM + b'{"language": "en",}')  # a BOM does not hide a real error
+    hga.CFG = {}
+    with pytest.raises(SystemExit, match="invalid JSON in"):
+        hga.main(["config"])
+    (tmp_path / "user.json").write_bytes(BOM + b'["en"]')
+    hga.CFG = {}
+    with pytest.raises(SystemExit, match="not a JSON object"):
+        hga.main(["config"])
+
+
+# --- metrics portfolio (--by repo) ---------------------------------------------------------------
+
+
+def portfolio_kb(tmp_path):
+    m = metrics_kb(tmp_path)
+    # a second web-app run with one review round and a shorter lead time, and an aborted run (an old marker)
+    write(m / "acme" / "web-app" / "11-20261006T070000Z.json",
+          a_record(issue=11, started="2026-10-06T09:00:00+02:00", review_rounds=1,
+                   elapsed={"wall_s": 1800, "active_s": 1200, "pause_s": None, "pauses": []}))
+    write(m / "acme" / "web-app" / "12-20261007T070000Z.json",
+          {"schema": 1, "stage": "started", "repo": "acme/web-app", "issue": 12, "verb": "fix",
+           "started_at": "2026-10-07T09:00:00+02:00", "ended_at": None, "finished": False,
+           "recorded_at": "2026-10-07T09:00:00+02:00", "sessions": ["s-12"]})
+    return m
+
+
+def test_metrics_portfolio_by_repo(hga, tmp_path, capsys):
+    portfolio_kb(tmp_path)
+    lines, _ = metrics_out(hga, capsys, "--by", "repo", "--cost")
+    assert [x["repo"] for x in lines] == ["acme/web-app", "acme/api", "(all)"]  # most runs first, then (all)
+    web, api, every = lines
+    assert (web["runs"], web["recorded"], web["finished"], web["aborted"]) == (4, 3, 3, 1)
+    # only the marker and the record from after the markers count: older records have no outcome
+    assert web["abort_rate"] == 1.0
+    # lead without pauses: 4600 (7), 4600 (9), 1800 (11); the marker has none
+    assert web["median_lead_s"] == 4600 and web["p90_lead_s"] == 4600
+    assert web["median_active_s"] == 4000
+    # 9 has no transcript: a gap, not a zero
+    assert web["median_tokens"] == 3_850_000 and web["total_tokens"] == 2 * 3_850_000
+    assert web["median_review_rounds"] == 3 and web["rework_rate"] == pytest.approx(2 / 3, abs=1e-4)
+    assert (web["first_date"], web["last_date"]) == ("2026-10-01", "2026-10-07")
+    assert web["api_cost_usd_est"] == round(2 * 8.9, 2)
+    assert api["abort_rate"] is None  # no run with a marker
+    assert every["runs"] == 5 and every["total_tokens"] == 3 * 3_850_000
+    assert every["api_cost_usd_est"] == round(3 * 8.9, 2)
+    assert "kind" not in web
+
+
+def test_metrics_portfolio_follows_the_filters(hga, tmp_path, capsys):
+    portfolio_kb(tmp_path)
+    lines, _ = metrics_out(hga, capsys, "--by", "repo", "--since", "2026-10-01")
+    assert [x["repo"] for x in lines] == ["acme/web-app", "(all)"]
+    assert "api_cost_usd_est" not in lines[0]
+    lines, _ = metrics_out(hga, capsys, "--by", "repo", "--since", "2030-01-01")
+    assert lines == []
+
+
+def test_metrics_portfolio_as_text_and_csv(hga, tmp_path, capsys):
+    portfolio_kb(tmp_path)
+    assert hga.main(["metrics", "--by", "repo", "--format", "text", "--cost"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].split()[:3] == ["repo", "runs", "fin"]
+    assert out[2].startswith("acme/web-app") and "1 h 17 min" in out[2] and "$17.80" in out[2]
+    assert out[-1].startswith("(all)") and set(out[-2]) <= {"-", " "}
+    assert hga.main(["metrics", "--by", "repo", "--format", "csv"]) == 0
+    csv_out = capsys.readouterr().out.splitlines()
+    assert csv_out[0].startswith("repo,runs,recorded,finished,aborted,abort_rate")
+    assert hga.main(["metrics", "--format", "text"]) == 2  # text is only for the portfolio
+    assert "--by repo" in capsys.readouterr().err
+
+
+def test_quantile(hga):
+    assert hga._quantile([], 0.5) is None
+    assert hga._quantile([3.0], 0.9) == 3.0
+    assert hga._quantile([1.0, 2.0, 3.0, 4.0], 0.5) == 2.5
+    assert hga._quantile([10.0, 0.0, 20.0], 0.9) == pytest.approx(18.0)
