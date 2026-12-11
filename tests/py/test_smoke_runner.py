@@ -65,7 +65,8 @@ def setup(tmp_path, monkeypatch):
         tasks_file.write_text(json.dumps(list(items)), encoding="utf-8")
 
     tasks({"id": "t1", "skill": "knowledge", "prompt": "do it", "fixture": "app", "check": CHECK_OK})
-    args = ["--tasks", str(tasks_file), "--fixtures", str(fixtures), "--results", str(results)]
+    args = ["--tasks", str(tasks_file), "--fixtures", str(fixtures), "--results", str(results),
+            "--scratch", str(tmp_path / "scratch")]
     return args, tasks, results, {"claude": [sys.executable, str(fake)], "codex": [sys.executable, str(fake)]}
 
 
@@ -123,6 +124,15 @@ def test_a_failed_check_carries_its_output_tail_and_exits_1(smoke, setup):
     r = lines(results)[0]
     assert (r["status"], r["passed"]) == ("failed", False)
     assert "check exited 4" in r["error_tail"] and "the note is missing" in r["error_tail"]
+    assert '"usage"' not in r["error_tail"]  # the host's answer does not push the check's output out
+
+
+def test_a_long_host_answer_keeps_the_checks_output_in_the_tail(smoke):
+    out = __import__("json").dumps({"result": "fine", "usage": {}, "noise": "x" * 5000})
+    t = smoke.failure_tail("check exited 1", "INTENT: WARN 65", "", smoke.host_text("claude", out))
+    assert t.startswith("check exited 1") and "INTENT: WARN 65" in t and len(t) <= smoke.TAIL
+    t = smoke.failure_tail("claude exited 2", "", "boom", smoke.host_text("claude", out))
+    assert "boom" in t and "fine" in t and "noise" not in t
 
 
 def test_a_host_that_fails_or_times_out_fails_the_run(smoke, setup, monkeypatch):
@@ -190,6 +200,19 @@ def test_codex_runs_exec_and_sums_its_turns_usage(smoke, setup, tmp_path, monkey
     assert r["tokens"] == {"input_tokens": 15, "output_tokens": 3} and r["cost_usd"] is None
     argv = json.loads(seen.read_text(encoding="utf-8"))["argv"]
     assert argv[:2] == ["exec", "--json"] and argv[-1] == "do it"
+    assert Path(argv[argv.index("--add-dir") + 1]).name == "kb"  # the sandbox may write the knowledge base
+
+
+def test_a_folder_the_runner_cannot_remove_is_reported_not_a_crash(smoke, setup, monkeypatch, capsys):
+    args, tasks, results, bins = setup
+    real, kept = smoke.shutil.rmtree, []
+    monkeypatch.setattr(smoke.shutil, "rmtree", lambda path, **k: kept.append(path))
+    try:
+        assert smoke.main([*args, "--runs", "2"], bins=bins) == 0
+        assert len(lines(results)) == 2 and "could not remove" in capsys.readouterr().err
+    finally:
+        for path in kept:
+            real(path, ignore_errors=True)
 
 
 def test_only_and_hosts_select_the_runs(smoke, setup, capsys):
@@ -230,3 +253,21 @@ def test_check_intent_and_app_review_fail_without_their_output(checks, tmp_path,
 def test_the_release_steps_name_the_smoke_test():
     text = (REPO / "docs" / "releases.md").read_text(encoding="utf-8")
     assert "smoke-test/run.py --host both" in text and "every task passes" in text.lower()
+
+
+def test_the_scratch_folder_holds_the_runs_and_is_left_empty(smoke, setup, tmp_path, monkeypatch):
+    args, tasks, results, bins = setup
+    seen = tmp_path / "seen.json"
+    monkeypatch.setenv("FAKE_OUT", str(seen))
+    assert smoke.main(args, bins=bins) == 0
+    assert Path(json.loads(seen.read_text(encoding="utf-8"))["cwd"]).parents[1] == tmp_path / "scratch"
+    assert list((tmp_path / "scratch").iterdir()) == []
+    assert smoke.default_scratch().name == (".hga-smoke" if smoke.os.name == "nt" else Path(smoke.tempfile.gettempdir()).name)
+
+
+def test_a_file_the_check_may_not_read_fails_with_its_reason(checks, monkeypatch, capsys):
+    def denied(argv=None):
+        raise PermissionError(13, "Permission denied", "intent.md")
+    monkeypatch.setattr(checks, "main", denied)
+    assert checks.guarded(["intent", "intent.md"]) == 1
+    assert "cannot read what the host wrote" in capsys.readouterr().out

@@ -31,8 +31,13 @@ installs the version it reads there) and the `hga` entry of `.claude-plugin/mark
    app review of a fixture repository and an intent draft — each in a temporary copy, with a temporary
    knowledge base and configuration and no GitHub token, and checks each without a model. Every task passes;
    a host that is not installed is reported as skipped. Each run appends a line to `smoke-test/results.jsonl`
-   (not committed): attach the lines to the PR. Rough cost: COST_PLACEHOLDER. On Codex it uses the hga plugin installed in
-   the Codex profile (`codex plugin add hga@hga-plugins`), not this checkout's.
+   (not committed): attach the lines to the PR. Rough cost on Claude Code: about USD 1.5–2 and 4 minutes for the
+   three tasks (2026-12-11, the default model: USD 0.35–0.60 for the note, 0.50–0.55 for the app review,
+   0.65–0.80 for the intent). On Codex it uses the hga plugin installed in the Codex profile
+   (`codex plugin add hga@hga-plugins`), not this checkout's, and a ChatGPT plan's usage instead of a bill. On
+   Windows the Codex column cannot be checked yet: with codex-cli 0.175.0 the files its sandbox writes are not
+   readable to the check (`Permission denied`), and its temporary folders cannot be removed afterwards (the runner
+   names them; remove them by hand from an elevated shell). Run the Codex host on macOS or Linux.
 6. Commit, push and open a PR. Wait for CI, then merge. Do not tag the feature branch: squash and rebase
    merges can change its commit SHA.
 

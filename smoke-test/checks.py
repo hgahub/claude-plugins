@@ -97,5 +97,14 @@ def main(argv: list[str] | None = None) -> int:
     return intent(a.file)
 
 
+def guarded(argv: list[str] | None = None) -> int:
+    """A file the host wrote but the check may not read (Codex's Windows sandbox) fails the check with that reason."""
+    try:
+        return main(argv)
+    except PermissionError as e:
+        print(f"check: cannot read what the host wrote: {e} (a host sandbox's file permissions?)")
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(guarded())

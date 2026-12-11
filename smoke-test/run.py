@@ -13,7 +13,8 @@ installed is reported as skipped, not failed.
   codex   `codex exec --json <prompt>` — the hga plugin as installed in the Codex profile
           (`codex plugin add hga@hga-plugins`).
 
-Isolation: the host and the check run in the temporary copy, with `HGA_KNOWLEDGE_DIR` pointing to a temporary
+Isolation: the host and the check run in the temporary copy (under `--scratch`; on Windows `~/.hga-smoke`, since
+Codex's Windows sandbox refused to write under %TEMP% with codex-cli 0.175.0), with `HGA_KNOWLEDGE_DIR` pointing to a temporary
 knowledge base (the task's `kb` fixture, or an empty folder), `HGA_USER_CONFIG` to a temporary configuration,
 no project configuration, no GitHub token and an empty `gh` configuration folder: the real knowledge base,
 `~/.claude/hga/config.json` and GitHub are never touched. The home folder stays, so the host keeps its sign-in.
@@ -34,6 +35,7 @@ A task (`tasks.json`, a list of objects):
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -88,7 +90,7 @@ def load_tasks(path: Path, fixtures: Path) -> list[dict]:
     return tasks
 
 
-def host_command(host: str, exe: list[str], prompt: str, model: str | None, work: Path) -> list[str]:
+def host_command(host: str, exe: list[str], prompt: str, model: str | None, work: Path, kb: Path) -> list[str]:
     if host == "claude":
         settings = json.dumps({"enabledPlugins": {"hga@hga-plugins": False}})
         cmd = [*exe, "-p", "--plugin-dir", str(PLUGIN), "--output-format", "json", "--no-session-persistence",
@@ -98,7 +100,9 @@ def host_command(host: str, exe: list[str], prompt: str, model: str | None, work
             cmd += ["--model", model]
         # the prompt after `--`: --allowedTools takes the words that follow it
         return [*cmd, "--", prompt]
-    cmd = [*exe, "exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-C", str(work)]
+    # the knowledge base lies beside the working folder: Codex's sandbox writes there only when it is added
+    cmd = [*exe, "exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-C", str(work),
+           "--add-dir", str(kb)]
     if model:
         cmd += ["-m", model]
     return [*cmd, prompt]
@@ -145,12 +149,11 @@ def tail(*texts: str) -> str:
 
 
 def run_task(task: dict, host: str, exe: list[str], run: int, model: str | None, timeout: int,
-             fixtures: Path) -> dict:
+             fixtures: Path, base: Path | None = None) -> dict:
     """One run of one task on one host: fixture copy, host, check. The result line."""
     started = time.monotonic()
     rec = {"task": task["id"], "skill": task["skill"], "host": host, "model": model, "run": run}
-    with tempfile.TemporaryDirectory(prefix=f"hga-smoke-{task['id']}-") as d:
-        tmp = Path(d)
+    with scratch(f"hga-smoke-{task['id']}-", base) as tmp:
         work, kb = tmp / "work", tmp / "kb"
         shutil.copytree(fixtures / task["fixture"], work)
         if task.get("kb"):
@@ -164,7 +167,7 @@ def run_task(task: dict, host: str, exe: list[str], run: int, model: str | None,
         out = err = ""
         if error is None:
             try:
-                p = subprocess.run(host_command(host, exe, task["prompt"], model, work), cwd=work, env=env,
+                p = subprocess.run(host_command(host, exe, task["prompt"], model, work, kb), cwd=work, env=env,
                                    capture_output=True, text=True, encoding="utf-8", errors="replace",
                                    timeout=task.get("timeout") or timeout, stdin=subprocess.DEVNULL)
                 out, err = p.stdout or "", p.stderr or ""
@@ -190,9 +193,44 @@ def run_task(task: dict, host: str, exe: list[str], run: int, model: str | None,
                 error = f"check did not finish: {e}"
     rec.update(status="failed" if error else "passed", passed=error is None,
                seconds=round(time.monotonic() - started, 1), tokens=tokens, cost_usd=cost,
-               error_tail=tail(error, check_out, err, out) if error else None,
+               error_tail=failure_tail(error, check_out, err, host_text(host, out)) if error else None,
                at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     return rec
+
+
+def failure_tail(error: str, check_out: str, err: str, out: str) -> str:
+    """What a failed run keeps: the reason first, then the check's output (a failed check) or the host's (a host
+    that failed), each cut to its end so a long host answer never pushes the check's output out."""
+    detail = check_out if error.startswith("check") else tail(err, out)
+    return (error + ("\n" + detail[-(TAIL - len(error) - 1):] if detail else ""))[:TAIL]
+
+
+def host_text(host: str, out: str) -> str:
+    """The host's answer without its metadata: Claude Code's `result`, the raw output otherwise."""
+    if host == "claude":
+        try:
+            data = json.loads(out.strip().splitlines()[-1]) if out.strip() else None
+        except ValueError:
+            return out
+        if isinstance(data, dict) and isinstance(data.get("result"), str):
+            return data["result"]
+    return out
+
+
+@contextlib.contextmanager
+def scratch(prefix: str, base: Path | None = None):
+    """A temporary folder, removed afterwards. A host's sandbox can leave a folder the runner may not remove
+    (Codex on Windows): that is reported, never a crash that loses the other runs."""
+    if base is not None:
+        base.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix=prefix, dir=str(base) if base else None))
+    try:
+        yield tmp
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        if tmp.exists():
+            print(f"smoke-test: could not remove {tmp} (a host sandbox's permissions?); remove it by hand",
+                  file=sys.stderr)
 
 
 def _text(b) -> str:
@@ -215,6 +253,10 @@ def skipped(task: dict, host: str, model: str | None, run: int, why: str) -> dic
             "error_tail": why, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
 
 
+def default_scratch() -> Path:
+    return Path.home() / ".hga-smoke" if os.name == "nt" else Path(tempfile.gettempdir())
+
+
 def find_host(host: str) -> list[str] | None:
     exe = shutil.which(host)
     return [exe] if exe else None
@@ -230,6 +272,9 @@ def main(argv: list[str] | None = None, bins: dict | None = None) -> int:
     ap.add_argument("--tasks", default=str(HERE / "tasks.json"))
     ap.add_argument("--fixtures", default=str(HERE / "fixtures"))
     ap.add_argument("--results", default=str(HERE / "results.jsonl"))
+    ap.add_argument("--scratch", default=str(default_scratch()),
+                    help="where the runs' temporary folders go (default: the system's temp folder; on Windows "
+                         "~/.hga-smoke, because Codex's Windows sandbox may not write under %%TEMP%%)")
     a = ap.parse_args(argv)
     if a.runs < 1 or a.timeout < 1:
         ap.error("--runs and --timeout must be at least 1")
@@ -257,7 +302,7 @@ def main(argv: list[str] | None = None, bins: dict | None = None) -> int:
                 continue
             for run in range(1, a.runs + 1):
                 exe = bins.get(host)
-                rec = (run_task(task, host, exe, run, a.model, a.timeout, fixtures) if exe
+                rec = (run_task(task, host, exe, run, a.model, a.timeout, fixtures, Path(a.scratch)) if exe
                        else skipped(task, host, a.model, run, f"{host} is not installed (not on PATH)"))
                 failed += rec["status"] == "failed"
                 with open(results, "a", encoding="utf-8") as fh:
