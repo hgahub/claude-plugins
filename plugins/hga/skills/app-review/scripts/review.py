@@ -428,6 +428,21 @@ def presence(ctx: dict, c: dict, pattern: str, what: str, dirs: tuple = ("", ".g
                   [ev_listing(f"{len(ctx['files'])} tracked files; no {what.lower()}")])
 
 
+AGENT_FILES = ("AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md")
+
+
+def check_agent_instruction_files(ctx: dict, c: dict) -> dict:
+    """The files that tell a coding agent how to work here: the repository root and `.github/` only (#153)."""
+    wanted = {p.lower(): p for p in AGENT_FILES}
+    found = [f for f in ctx["files"] if f.lower() in wanted]
+    where = ", ".join(AGENT_FILES)
+    if found:
+        return record(c, "ok", f"Agent instructions: {', '.join(found)} (looked for {where}).",
+                      [ev_file(f) for f in found])
+    return record(c, "failed", f"No agent instructions: none of {where} is tracked (package folders not searched).",
+                  [ev_listing(f"{len(ctx['files'])} tracked files; none of {where}")])
+
+
 TEST_FILE = re.compile(r"(?:test_.+\.py|.+_test\.(?:py|go|rb|exs?)|.+\.(?:test|spec)\.[cm]?[jt]sx?|.+Tests?\.(?:java|kt|cs|swift)|.+_spec\.rb)$")
 
 
@@ -701,6 +716,7 @@ SCRIPT_CHECKS = {
     "support.bus_factor": check_bus_factor,
     "support.contributing_guide": lambda ctx, c: presence(ctx, c, r"(?:CONTRIBUTING|SUPPORT)(?:\.\w+)?", "Contributing or support guide"),
     "support.changelog": lambda ctx, c: presence(ctx, c, r"(?:CHANGELOG|HISTORY|CHANGES|RELEASES|NEWS)(?:\.\w+)?", "Changelog or release notes"),
+    "support.agent_instructions": check_agent_instruction_files,
     "hidden_costs.copyleft_dependencies": check_copyleft,
     "exit.license_present": check_license,
 }

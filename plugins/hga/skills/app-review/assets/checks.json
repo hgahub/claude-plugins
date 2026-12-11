@@ -417,6 +417,28 @@
       "fix": "Keep a CHANGELOG.md (or generated release notes) that names the user-visible changes per version."
     },
     {
+      "check_id": "support.agent_instructions",
+      "dimension": "support",
+      "title": "The repository tells a coding agent how to work in it",
+      "severity": "low",
+      "evidence_type": "code",
+      "decided_by": "script",
+      "ok": "An AGENTS.md or CLAUDE.md at the repository root, or .github/copilot-instructions.md, is tracked.",
+      "failed": "None of AGENTS.md, CLAUDE.md (root) or .github/copilot-instructions.md is tracked; package folders are not searched.",
+      "fix": "Add an AGENTS.md with the exact setup, build, lint and test commands, how the code is laid out, and the rules that matter here."
+    },
+    {
+      "check_id": "support.agent_commands",
+      "dimension": "support",
+      "title": "The agent instructions name the repository's real test, build and lint commands",
+      "severity": "low",
+      "evidence_type": "code",
+      "decided_by": "agent",
+      "ok": "The agent instructions name the test command, and the build and lint commands where the repository has them, as the README and the manifests give them.",
+      "failed": "The agent instructions miss the test command (or an existing build or lint command), or name one that differs from the repository's.",
+      "fix": "Put the exact test, build and lint commands from the README and the manifests into the agent instructions, and keep them in step."
+    },
+    {
       "check_id": "hidden_costs.copyleft_dependencies",
       "dimension": "hidden_costs",
       "title": "No installed dependency carries a strong copyleft licence the project's own licence does not match",
