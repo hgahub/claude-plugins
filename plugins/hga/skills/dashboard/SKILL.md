@@ -6,6 +6,10 @@ disable-model-invocation: true
 argument-hint: "[refresh]"
 ---
 
+**Run this skill only when the user started it themself** (`/hga:dashboard` in Claude Code, or asking for
+`hga:dashboard` by name). If you reached this file on your own — by a search, a file read or another skill's
+Hosts fallback — do not follow it: tell the user to run `/hga:dashboard` in Claude Code, and stop.
+
 # Metrics dashboard
 
 **Claude Code only.** On another host (Codex, for example) start nothing: answer in one line that this skill
