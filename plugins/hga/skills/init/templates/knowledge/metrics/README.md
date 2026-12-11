@@ -30,6 +30,7 @@ own `usage` field names.
 | `sessions`, `transcripts` | The Claude Code session ids measured; how many main and subagent transcripts were found. |
 | `difficulty` | `easy` / `medium` / `hard` as reported in step 12, or `null`. |
 | `review_rounds` | The review's rounds (bot rounds, or local review rounds), or `null`. |
+| `done_review_rounds` | The fresh-context done review's rounds (step 8, #141), from the evidence record; absent in older records. |
 | `risk` | The change's risk class from `hga_issue.py risk` (`low`, `standard`, `high`), or `null`. Absent in older records. |
 | `size` | The change's size class from `hga_issue.py risk` (`small`, `medium`, `large`), or `null`. Absent in older records. |
 | `effort` | The issue's Effort field at the start (`low`, `medium`, `high`), the triage's prediction to compare with `size` and `difficulty`; `null` if not set. Absent in older records. |
