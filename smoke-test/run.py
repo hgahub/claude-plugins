@@ -392,7 +392,7 @@ def main(argv: list[str] | None = None, bins: dict | None = None) -> int:
                                          "& | < > ^ % characters: rephrase the prompt"}
                 else:
                     try:
-                        rec = run_task(task, host, exe, run, a.model, a.timeout, fixtures, Path(a.scratch).resolve())
+                        rec = run_task(task, host, exe, run, a.model, a.timeout, fixtures, Path(os.path.abspath(a.scratch)))
                     except OSError as e:  # the scratch folder itself could not be made
                         rec = {**skipped(task, host, a.model, run, ""), "status": "failed", "passed": False,
                                "error_tail": f"setup failed: {e}"}
