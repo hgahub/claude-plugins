@@ -53,8 +53,8 @@ maintainer accepted.
    `HGA done-review <owner/repo> <n> --pr <pr> --head <the head SHA you gave it> --file <the file>`. It stores the
    verdict with the reviewed head, the criteria whose status says "not checked", and the round (counted within
    this run and PR) in the issue's evidence record. A head that is no longer the PR's is refused (exit 5): a
-   verdict on a commit nobody reviewed never stands. A last line that is not exactly one of the two verdicts
-   counts as NOT DONE.
+   verdict on a commit nobody reviewed never stands. Its last line that starts with "VERDICT" must be exactly one of the two
+   verdicts, or it counts as NOT DONE. Recording the same head again is the same round.
 
 ## After the verdict
 

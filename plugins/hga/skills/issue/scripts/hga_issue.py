@@ -2696,8 +2696,8 @@ def done_review_fact(data: dict, pr: int, head: str) -> dict:
                                       "(or the maintainer accepts it: --accepted-by-maintainer)")
 
 
-# The answer's last line that is exactly one of these, markdown, spaces and a closing period aside, is the verdict
-# (text a tool adds after the reply does not hide it); without one, NOT DONE.
+# The answer's last line that starts with "verdict" is the verdict: exactly one of these, markdown, spaces and a
+# closing period aside, or NOT DONE. Text a tool adds after it does not hide it; an earlier verdict line never counts.
 VERDICT_RE = re.compile(r"verdict\s*:\s*(done|not done)\s*\.?", re.I)
 # A criterion line whose status field (the one after C<i>) says "not checked"; a table row (`| C2 | not checked |`)
 # too. "not checked" in a met or gap line's evidence does not count.
@@ -2711,7 +2711,8 @@ def parse_done_review(text: str) -> tuple[str, bool, list[str]]:
     """(verdict, well-formed, unchecked criteria) from the reviewer's answer."""
     # a code fence or a markup-only line is no line of the answer: a fenced reply keeps its verdict
     lines = [t for t in (re.sub(r"\s+", " ", re.sub(r"[*_`#>~]", "", ln)).strip() for ln in text.splitlines()) if t]
-    m = next((m for m in map(VERDICT_RE.fullmatch, reversed(lines)) if m), None)
+    last = next((ln for ln in reversed(lines) if re.match(r"verdict\b", ln, re.I)), "")
+    m = VERDICT_RE.fullmatch(last)
     verdict = m.group(1).upper() if m else "NOT DONE"
     found = set(UNCHECKED_RE.findall(text))
     for line in COULD_NOT_RE.findall(text):  # the summary line names them too
@@ -2734,7 +2735,7 @@ def done_review_rounds(repo: str, num: int, run: int | None = None) -> int | Non
     dr = load_evidence(repo, num).get("done_review")
     if not isinstance(dr, dict) or not isinstance(dr.get("rounds"), int):
         return None
-    if run is not None and dr.get("run") != run:
+    if run is None or dr.get("run") != run:  # a run nobody can name takes no other run's rounds
         return None
     return dr["rounds"]
 
@@ -2774,7 +2775,7 @@ def cmd_done_review(a) -> int:
     acceptance_only = bool(a.accepted_by_maintainer)
     if acceptance_only:
         seen = prev.get("head") or ""
-        if prev.get("pr") != a.pr or not seen or not (seen.startswith(a.head) or head.startswith(a.head)):
+        if prev.get("pr") != a.pr or not seen or not seen.startswith(a.head):
             print(f"done-review: no done review of {a.head[:7]} is recorded for PR #{a.pr}: nothing accepted — "
                   "record the reviewer's verdict first", file=sys.stderr)
             return 5
@@ -2784,9 +2785,11 @@ def cmd_done_review(a) -> int:
         return 5
     reviewed = head
     verdict, well_formed, unchecked = parse_done_review(text)
-    if acceptance_only:
+    if acceptance_only:  # the review's own run and rounds too: an acceptance moves no round into this run
         verdict, well_formed, unchecked = prev.get("verdict") or verdict, True, list(prev.get("unchecked") or [])
-        rounds = prev.get("rounds") if isinstance(prev.get("rounds"), int) else rounds
+        rounds, run = prev.get("rounds") if isinstance(prev.get("rounds"), int) else 0, prev.get("run")
+    elif same and prev.get("head") == head:  # the same head recorded again (a retry): the same round
+        rounds -= 1
     data["done_review"] = {
         "verdict": verdict, "head": prev.get("head") if acceptance_only else reviewed, "pr": a.pr,
         "unchecked": unchecked, "rounds": rounds if acceptance_only else rounds + 1,
@@ -3608,7 +3611,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("repo")
     p.add_argument("num", type=int)
     p.add_argument("--pr", type=int, required=True)
-    p.add_argument("--head", required=True, help="the commit the reviewer was given (its SHA); must be the PR's head")
+    p.add_argument("--head", required=True, help="the commit the reviewer was given (its SHA): the PR's head; with --accepted-by-maintainer, the reviewed head on record")
     p.add_argument("--file", required=True, help="the reviewer's answer; its last line is VERDICT: DONE or NOT DONE")
     p.add_argument("--accepted-by-maintainer", action="store_true",
                    help="the maintainer accepts this NOT DONE verdict (their decision, never the worker's)")
