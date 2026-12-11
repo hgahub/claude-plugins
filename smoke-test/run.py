@@ -256,8 +256,9 @@ def scratch(prefix: str, base: Path | None = None):
 
 def run_host(cmd: list[str], cwd: Path, env: dict, timeout: int, tmp: Path) -> tuple[int | None, str, str]:
     """(exit code, or None on a timeout; stdout; stderr). The output goes to files, not pipes, and a timeout kills
-    the host's whole process tree (and, on POSIX, so does a normal exit): a grandchild that keeps a pipe open (an npm shim's node, a running tool) can
-    neither hang the runner nor write on in a folder being removed."""
+    the host's whole process tree, so does Ctrl+C, and on POSIX so does a normal exit: a grandchild that keeps a
+    pipe open (an npm shim's node, a running tool) can neither hang the runner nor bill on after it. On Windows a
+    grandchild that outlives a normal exit is not stopped; its folder is then reported as not removed."""
     outf, errf = tmp / "host.out", tmp / "host.err"
     group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
              else {"start_new_session": True})
@@ -270,6 +271,9 @@ def run_host(cmd: list[str], cwd: Path, env: dict, timeout: int, tmp: Path) -> t
         except subprocess.TimeoutExpired:
             kill_tree(proc)
             code = None
+        except BaseException:  # Ctrl+C: the host is in its own group, so the terminal's interrupt missed it
+            kill_tree(proc)
+            raise
     read = lambda f: f.read_text(encoding="utf-8", errors="replace")  # noqa: E731
     return code, read(outf), read(errf)
 
@@ -306,6 +310,10 @@ def fill(words: list[str], kb: Path) -> list[str]:
 def git_init(work: Path, env: dict) -> str | None:
     g = ["git", "-c", "user.name=hga smoke test", "-c", "user.email=smoke@example.invalid",
          "-c", "commit.gpgsign=false"]
+    # the fixture's commit is the same on every machine: no global or system configuration (hooks, autocrlf)
+    empty = work.parent / "gitconfig"
+    empty.write_text("", encoding="utf-8")
+    env = {**env, "GIT_CONFIG_GLOBAL": str(empty), "GIT_CONFIG_NOSYSTEM": "1"}
     for cmd in (["git", "init", "-q"], ["git", "add", "-A"], [*g, "commit", "-q", "-m", "fixture"]):
         try:
             p = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True)
@@ -324,6 +332,11 @@ def skipped(task: dict, host: str, model: str | None, run: int, why: str) -> dic
 
 def default_scratch() -> Path:
     return Path.home() / ".hga-smoke" if os.name == "nt" else Path(tempfile.gettempdir())
+
+
+def shim_unsafe(exe: list[str], prompt: str) -> bool:
+    """A Windows .cmd/.bat shim (npm's) runs through cmd.exe, which re-parses its arguments."""
+    return exe[-1].lower().endswith((".cmd", ".bat")) and any(c in prompt for c in "&|<>^%")
 
 
 def find_host(host: str) -> list[str] | None:
@@ -371,8 +384,18 @@ def main(argv: list[str] | None = None, bins: dict | None = None) -> int:
                 continue
             for run in range(1, a.runs + 1):
                 exe = bins.get(host)
-                rec = (run_task(task, host, exe, run, a.model, a.timeout, fixtures, Path(a.scratch).resolve()) if exe
-                       else skipped(task, host, a.model, run, f"{host} is not installed (not on PATH)"))
+                if not exe:
+                    rec = skipped(task, host, a.model, run, f"{host} is not installed (not on PATH)")
+                elif shim_unsafe(exe, task["prompt"]):
+                    rec = {**skipped(task, host, a.model, run, ""), "status": "failed", "passed": False,
+                           "error_tail": f"{exe[-1]} runs through cmd.exe, which would rewrite the prompt's "
+                                         "& | < > ^ % characters: rephrase the prompt"}
+                else:
+                    try:
+                        rec = run_task(task, host, exe, run, a.model, a.timeout, fixtures, Path(a.scratch).resolve())
+                    except OSError as e:  # the scratch folder itself could not be made
+                        rec = {**skipped(task, host, a.model, run, ""), "status": "failed", "passed": False,
+                               "error_tail": f"setup failed: {e}"}
                 failed += rec["status"] == "failed"
                 ran += rec["status"] != "skipped"
                 with open(results, "a", encoding="utf-8") as fh:

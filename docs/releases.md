@@ -34,7 +34,8 @@ installs the version it reads there) and the `hga` entry of `.claude-plugin/mark
    (not committed): keep the lines for the PR's description in step 6. Rough cost on Claude Code: about USD 1.3–2 and 3–4 minutes for the
    three tasks (2026-12-11, the default model: USD 0.27–0.60 for the note, 0.44–0.55 for the app review,
    0.57–0.80 for the intent). On Codex it uses the hga plugin installed in the Codex profile
-   (`codex plugin add hga@hga-plugins`), not this checkout's, and a ChatGPT plan's usage instead of a bill. On
+   (`codex plugin add hga@hga-plugins`), not this checkout's — its row checks the version branch only
+   after the marketplace is added from it (as in step 4) — and a ChatGPT plan's usage instead of a bill. On
    Windows the Codex column cannot be checked yet: with codex-cli 0.175.0 the files its sandbox writes are not
    readable to the check (`Permission denied`), and its temporary folders cannot be removed afterwards (the runner
    names them; remove them by hand from an elevated shell). Run the Codex host on macOS or Linux.

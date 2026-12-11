@@ -357,3 +357,63 @@ def test_checks_write_utf8_whatever_the_console(checks, tmp_path, monkeypatch):
     assert checks.guarded([]) == 0
     out.flush()
     assert out.buffer.getvalue().decode("utf-8") .strip() == "ő → ű"
+
+
+def test_ctrl_c_stops_the_host_too(smoke, tmp_path, monkeypatch):
+    killed = []
+
+    class Proc:
+        pid = 1
+        def wait(self, timeout=None):
+            raise KeyboardInterrupt
+    monkeypatch.setattr(smoke.subprocess, "Popen", lambda *a, **k: Proc())
+    monkeypatch.setattr(smoke, "kill_tree", lambda p: killed.append(p))
+    with pytest.raises(KeyboardInterrupt):
+        smoke.run_host(["x"], tmp_path, {}, 5, tmp_path)
+    assert len(killed) == 1
+
+
+def test_a_scratch_folder_that_cannot_be_made_is_a_failed_run(smoke, setup, monkeypatch):
+    args, tasks, results, bins = setup
+    def no_room(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(smoke.tempfile, "mkdtemp", no_room)
+    assert smoke.main(args, bins=bins) == 1
+    r = lines(results)[0]
+    assert r["status"] == "failed" and "setup failed" in r["error_tail"] and set(r) == FIELDS
+
+
+def test_a_cmd_shim_refuses_a_prompt_cmd_would_rewrite(smoke, setup):
+    args, tasks, results, bins = setup
+    tasks({"id": "t1", "skill": "s", "prompt": "a & b", "fixture": "app", "check": CHECK_OK})
+    assert smoke.main(args, bins={"claude": ["C:/npm/claude.cmd"]}) == 1
+    assert "cmd.exe" in lines(results)[0]["error_tail"]
+    assert not smoke.shim_unsafe(["/usr/bin/claude"], "a & b") and not smoke.shim_unsafe(["claude.cmd"], "plain")
+
+
+def test_the_fixture_commit_ignores_the_users_git_configuration(smoke, setup, tmp_path, monkeypatch):
+    args, tasks, results, bins = setup
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    (hooks / "pre-commit").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    glob = tmp_path / "global.gitconfig"
+    glob.write_text(f"[core]\n\thooksPath = {hooks.as_posix()}\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(glob))
+    tasks({"id": "t1", "skill": "s", "prompt": "p", "fixture": "app", "git": True, "check": CHECK_OK})
+    assert smoke.main(args, bins=bins) == 0, lines(results)[-1]["error_tail"]
+
+
+def test_check_knowledge_note_counts_only_notes_the_fixture_lacks(checks, tmp_path, monkeypatch):
+    import shutil
+    kb = tmp_path / "kb"
+    shutil.copytree(SMOKE / "fixtures" / "kb-minimal", kb)
+    monkeypatch.setenv("HGA_KNOWLEDGE_DIR", str(kb))
+    fixture = tmp_path / "fx"
+    (fixture / "notes").mkdir(parents=True)
+    monkeypatch.setattr(checks, "FIXTURES", tmp_path)
+    note = '---\ntitle: "x"\nverified_at: "2026-12-11"\nstatus: verified\n---\n\n`todo.json`\n'
+    (kb / "notes" / "old.md").write_text(note, encoding="utf-8")
+    (fixture / "notes" / "old.md").write_text(note, encoding="utf-8")
+    assert checks.main(["knowledge-note", "--contains", "todo.json", "--fixture", "fx"]) == 1
+    (kb / "notes" / "new.md").write_text(note, encoding="utf-8")
+    assert checks.main(["knowledge-note", "--contains", "todo.json", "--fixture", "fx"]) == 0

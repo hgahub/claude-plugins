@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """The smoke test's model-free checks (#142), run by run.py in a task's working folder. Exit 0 = passed.
 
-    python3 checks.py knowledge-note --contains <word>   a new note under the knowledge base's notes/ names the
-                                                         word, and validate_kb.py finds 0 errors
+    python3 checks.py knowledge-note --contains <word> [--fixture <kb fixture>]
+                                                         a new note under the knowledge base's notes/ (one the
+                                                         fixture lacks) names the word; validate_kb.py: 0 errors
     python3 checks.py app-review                         .hga/app-review/ holds a report (JSON + HTML) that the
                                                          engine's `validate` accepts
     python3 checks.py intent <file>                      intent_check.py says PASS
@@ -19,6 +20,7 @@ from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parents[1] / "plugins" / "hga"
 SKILLS = PLUGIN / "skills"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 def script(rel: str, *args: str) -> subprocess.CompletedProcess:
@@ -31,15 +33,16 @@ def show(p: subprocess.CompletedProcess) -> None:
     sys.stderr.write(p.stderr)
 
 
-def knowledge_note(word: str) -> int:
+def knowledge_note(word: str, fixture: str | None = None) -> int:
     kb = os.environ.get("HGA_KNOWLEDGE_DIR")
     if not kb or not Path(kb).is_dir():
         print("knowledge-note: HGA_KNOWLEDGE_DIR is not a folder")
         return 1
-    notes = [p for p in (Path(kb) / "notes").glob("*.md") if p.name.lower() != "readme.md"]
+    before = ({p.name for p in (FIXTURES / fixture / "notes").glob("*.md")} if fixture else set())
+    notes = [p for p in (Path(kb) / "notes").glob("*.md") if p.name.lower() != "readme.md" and p.name not in before]
     hits = [p for p in notes if word.lower() in p.read_text(encoding="utf-8-sig", errors="replace").lower()]
     if not hits:
-        print(f"knowledge-note: no note under {kb}/notes names {word!r} ({len(notes)} note(s))")
+        print(f"knowledge-note: no new note under {kb}/notes names {word!r} ({len(notes)} new note(s))")
         return 1
     v = script("knowledge/scripts/validate_kb.py", kb)
     show(v)
@@ -86,12 +89,13 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     k = sub.add_parser("knowledge-note")
     k.add_argument("--contains", required=True)
+    k.add_argument("--fixture", help="the knowledge base fixture the run started from: only notes it lacks count")
     sub.add_parser("app-review")
     i = sub.add_parser("intent")
     i.add_argument("file")
     a = ap.parse_args(argv)
     if a.cmd == "knowledge-note":
-        return knowledge_note(a.contains)
+        return knowledge_note(a.contains, a.fixture)
     if a.cmd == "app-review":
         return app_review()
     return intent(a.file)
