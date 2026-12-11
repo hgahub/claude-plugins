@@ -80,11 +80,13 @@ The rows (one table, the `kind` column tells them apart; the schema of the recor
   provider the `as_of` date and `source` URL; the longest prefix of a model id wins. To add a model or correct a
   price without waiting for a release, put a `prices.json` of the same shape next to the user's hga configuration
   (`~/.claude/hga/prices.json`): its providers and models add to or replace the shipped ones, entry by entry (a
-  model entry is replaced whole). A malformed file stops `HGA metrics` with an error naming it. A model in neither
+  model entry is replaced whole; a model names a provider one of the files defines). A malformed file stops
+  `HGA metrics --cost` with an error naming it. A model in neither
   file stays unpriced — named in the "no API price for …" warning, its tokens left out of the estimate, never
-  counted as zero. The cost note (`note: api_cost_usd_est: …`) names each provider's date, an override that
-  applied, and that Haiku 5.5 and the GPT models are priced at their short-prompt rates (100K and 272K tokens):
-  the records are per section, not per request. Put the note on the page next to the cost figures.
+  counted as zero. The token fields follow the records' split: `input_tokens` without cache reads. The cost note
+  (`note: api_cost_usd_est: …`) names the providers and dates of the prices used, the override if one of its
+  entries priced something, and — when such models were priced — that Haiku 5.5 and the GPT models are at their
+  short-prompt rates (100K and 272K tokens): the records are per section, not per request. Put the note on the page next to the cost figures.
 - `five_hour_*` is the **account's** five-hour plan usage at the run's start and end: every session of the
   account moves it, parallel ones included. Show it as context for the period, never summed or attributed to
   an issue.

@@ -164,6 +164,7 @@ import argparse
 import copy
 import csv
 import json
+import math
 import os
 import platform
 import re
@@ -1455,7 +1456,9 @@ def cmd_metrics_record(a) -> int:
 # one (OpenAI); Haiku 5.5 at its rate for prompts up to 100K tokens and the GPT models at theirs up to 272K: the
 # records are per model and section, not per request, so the long-context rates cannot be applied. A `prices.json`
 # next to the user's configuration adds or replaces entries. An estimate of what the tokens would cost on the API —
-# not what a subscription costs. A model without a price stays unpriced, never zero.
+# not what a subscription costs. A model without a price stays unpriced, never zero. The token fields are the
+# records' (Anthropic's split): `input_tokens` excludes cache reads, so a writer of OpenAI usage, whose input count
+# includes `cached_input_tokens`, subtracts them first.
 PRICE_FIELDS = ("input", "output", "cache_write", "cache_read")
 PRICES_FILE = Path(__file__).resolve().with_name("prices.json")
 _PRICES: dict | None = None
@@ -1490,25 +1493,36 @@ def _read_prices(path: Path, required: bool) -> dict | None:
             bad(f'model "{prefix}" needs a "provider"')
         for k in PRICE_FIELDS:
             v = m.get(k)
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
-                bad(f'model "{prefix}": "{k}" must be a number ≥ 0')
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+                bad(f'model "{prefix}": "{k}" must be a finite number ≥ 0')
     return {"providers": providers, "models": models}
 
 
 def prices() -> dict:
-    """The shipped prices with the user's override merged in, entry by entry; read once."""
+    """The shipped prices with the user's override merged in, entry by entry; read once. Each model entry keeps the
+    date of the file it came from (`_as_of`) and whether that was the override (`_override`); "used" collects the
+    entries that priced a cost so far, for the cost note."""
     global _PRICES
     if _PRICES is None:
-        base = _read_prices(PRICES_FILE, required=True)
+        files = [(PRICES_FILE, _read_prices(PRICES_FILE, required=True), False)]
         over_path = user_prices_path()
         over = _read_prices(over_path, required=False)
-        # "used": the providers whose prices priced a cost so far, for the cost note
-        out = {"providers": dict(base["providers"]), "models": dict(base["models"]), "override": None, "used": set()}
         if over is not None:
-            out["providers"].update(over["providers"])
-            out["models"].update(over["models"])
-            out["override"] = str(over_path)
-        _PRICES = out
+            files.append((over_path, over, True))
+        providers: dict = {}
+        for _path, data, _is_over in files:
+            providers.update(data["providers"])
+        models: dict = {}
+        for path, data, is_over in files:
+            for prefix, m in data["models"].items():
+                # a model's provider is dated by its own file, else by the shipped one (never left undated)
+                prov = data["providers"].get(m["provider"]) or providers.get(m["provider"])
+                if prov is None:
+                    raise SystemExit(f'invalid price file {path}: model "{prefix}": provider "{m["provider"]}" is '
+                                     "not defined (add it under \"providers\" with \"as_of\" and \"source\")")
+                models[prefix] = {**m, "_as_of": prov["as_of"], "_override": is_over}
+        _PRICES = {"providers": providers, "models": models, "override": str(over_path) if over else None,
+                   "used": {}}
     return _PRICES
 
 
@@ -1528,7 +1542,7 @@ TOKEN_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "c
 def _price_entry(model: str) -> dict | None:
     models = prices()["models"]
     best = max((p for p in models if model.startswith(p)), key=len, default=None)
-    return models[best] if best else None
+    return {**models[best], "_prefix": best} if best else None
 
 
 def api_price(model: str) -> tuple[float, float, float, float] | None:
@@ -1538,13 +1552,21 @@ def api_price(model: str) -> tuple[float, float, float, float] | None:
 
 
 def cost_note() -> str:
-    """The cost column's caveat: which providers' prices, of which date, priced the costs so far; and the limits."""
+    """The cost column's caveat: the providers and dates of the prices that priced the costs so far, the override if
+    one of its entries did, and the long-prompt limits of the models among them."""
     p = prices()
-    used = sorted(p["used"])
-    dates = ", ".join(f"{name} {p['providers'].get(name, {}).get('as_of', 'undated')}" for name in used)
+    used = p["used"].values()
+    dates = ", ".join(sorted({f"{e['provider']} {e['_as_of']}" for e in used}))
     note = (f"{COST_COLUMN}: an estimate at API list prices ({dates or 'no priced model'}), not what a subscription "
-            "costs; Haiku 5.5 at its rate for prompts up to 100K tokens and GPT models at theirs up to 272K")
-    if p["override"]:
+            "costs")
+    limits = []
+    if any(prefix.startswith("claude-haiku-5-5") for prefix in p["used"]):
+        limits.append("Haiku 5.5 at its rate for prompts up to 100K tokens")
+    if any(e["provider"] == "openai" for e in used):
+        limits.append("GPT models at their rates for prompts up to 272K tokens")
+    if limits:
+        note += "; " + " and ".join(limits) + " (the records are per section, not per request)"
+    if any(e["_override"] for e in used):
         note += f"; the user's price override {p['override']} applied"
     return note
 
@@ -1554,7 +1576,7 @@ def api_cost(model: str, tok: dict) -> float | None:
     entry = _price_entry(model)
     if entry is None:
         return None
-    prices()["used"].add(entry["provider"])
+    prices()["used"][entry["_prefix"]] = entry
     price = tuple(float(entry[k]) for k in PRICE_FIELDS)
     return sum((tok.get(k) or 0) * p for k, p in zip(TOKEN_KEYS, price)) / 1_000_000
 

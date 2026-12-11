@@ -940,6 +940,12 @@ def test_an_unknown_model_stays_unpriced_and_is_named(hga, tmp_path, capsys):
 
 @pytest.mark.parametrize("content", ["{not json", '{"models": {"x": {"provider": "anthropic", "input": 1}}}',
                                      '{"models": []}', '{"models": {"x": {"provider": "anthropic", "input": -1, '
+                                     '"output": 1, "cache_write": 1, "cache_read": 1}}}',
+                                     '{"models": {"x": {"provider": "anthropic", "input": NaN, '
+                                     '"output": 1, "cache_write": 1, "cache_read": 1}}}',
+                                     '{"models": {"x": {"provider": "anthropic", "input": Infinity, '
+                                     '"output": 1, "cache_write": 1, "cache_read": 1}}}',
+                                     '{"models": {"x": {"provider": "nobody", "input": 1, '
                                      '"output": 1, "cache_write": 1, "cache_read": 1}}}'])
 def test_a_malformed_price_file_is_an_error_naming_the_file(hga, tmp_path, content):
     (tmp_path / "prices.json").write_text(content, encoding="utf-8")
@@ -964,8 +970,29 @@ def test_the_cost_note_names_the_providers_dates_and_the_haiku_limit(hga, tmp_pa
     note = next(line for line in err.splitlines() if line.startswith("note: api_cost_usd_est"))
     for name in ("anthropic", "openai"):
         assert data["providers"][name]["as_of"] in note and name in note.lower()
-    assert "Haiku 5.5" in note and "100K" in note
+    assert "272K" in note and "Haiku 5.5" not in note  # only the limits of the models that were priced
     assert "override" not in note
+
+
+def test_the_cost_note_names_haiku_only_when_haiku_was_priced(hga, tmp_path, capsys):
+    m = tmp_path / "kb" / "metrics"
+    write(m / "acme" / "web-app" / "7-20261001T070000Z.json",
+          a_record(models={"claude-haiku-5-5": tok(1, 1)}, sections=[]))
+    _rows, err = metrics_out(hga, capsys, "--cost")
+    assert "Haiku 5.5 at its rate for prompts up to 100K tokens" in err and "272K" not in err
+
+
+def test_an_unused_override_is_not_named_and_its_dates_stay_its_own(hga, tmp_path, capsys):
+    write(tmp_path / "prices.json", {"providers": {"anthropic": {"as_of": "2027-01-15", "source": "https://x.test"}},
+                                     "models": {"claude-haiku-5-5": {"provider": "anthropic", "input": 1, "output": 1,
+                                                                     "cache_write": 1, "cache_read": 1}}})
+    m = tmp_path / "kb" / "metrics"
+    write(m / "acme" / "web-app" / "7-20261001T070000Z.json",
+          a_record(models={"claude-opus-5-5": tok(1, 1)}, sections=[]))
+    _rows, err = metrics_out(hga, capsys, "--cost")
+    shipped = json.loads(PRICES_FILE.read_text(encoding="utf-8"))["providers"]["anthropic"]["as_of"]
+    assert f"anthropic {shipped}" in err and "2027-01-15" not in err  # Opus is still the shipped table's price
+    assert "override" not in err
 
 
 def test_metrics_rows_per_run_section_and_model(hga, tmp_path, capsys):
