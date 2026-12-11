@@ -153,7 +153,7 @@ instead. **not available**: the feature does not run there. **not tested**: nobo
 | [`/hga:triage`](skills/triage/SKILL.md) branches A–C | works | works | not tested | works — branches A and B measured, C not tested |
 | [`/hga:issue`](skills/issue/SKILL.md) | works | works | not tested | not available — answers with the Claude Code command |
 | [`/hga:knowledge`](skills/knowledge/SKILL.md) | works | works | not tested | works |
-| [`/hga:app-review`](skills/app-review/SKILL.md) | not tested — `claude -p` did not start (expired login) | works | not tested | not tested — installs from the branch and lists the skill; the run is not measured yet |
+| [`/hga:app-review`](skills/app-review/SKILL.md) | not tested — `claude -p` did not start (expired login) | works | not tested | works — analyzers not installed, so their checks are not assessed |
 | [Panes and progress band](#the-panes) (`/hga:issue` needs their hooks module) | not tested — the `mcp__hga__*` tools load, the display was not checked | works | not tested — the `mcp__hga__*` tools load, the display was not checked | not available — the skills go on without them |
 | `/hga:triage` parallel launch (branch D) | degraded — no session tools: prints the prompt to start the implementation by hand | works | not tested | not available — answers with the `/hga:triage launch <issue URL>` command |
 | Live test, built-in browser | not available — the live test uses Claude in Chrome if the session has it | works | not tested | not available — part of `/hga:issue` |
@@ -177,7 +177,11 @@ every knowledge base commit (`kb_commit.py`), because the sandbox does not let G
 `/hga:app-review`, 2026-12-10 on macOS 27, in a desktop app session (the machine's CLI: Claude Code 2.1.327): three runs of the skill's steps from
 its branch on one commit of a trial repository (a text addressed to the agent, a fake key, Makefile test, build and
 benchmark targets), one by the session and two by fresh subagents; no analyzer installed. codex-cli 0.159.3 on
-macOS installed the plugin from the branch into a clean profile and listed it; the signed-in run is not measured.
+macOS installed the plugin from the branch into a clean profile and listed it. codex-cli 0.175.0 on Windows 11, 2026-12-11, in a
+clean Codex profile (`codex --no-daemon -a on-request -s workspace-write`): installed 1.5.0 from the branch without a hooks error and
+ran the skill on `hgahub/hga-demo` (commit `5175956`): approved `uv run pytest` (stopped: pytest not installed in the
+checkout), competitor search, the report in `.hga/app-review/`; `app_review.py validate` under `py -3`: 41 checks,
+0 errors; `git status --porcelain` showed only `?? .hga/`.
 
 ### Versioning and stability
 
