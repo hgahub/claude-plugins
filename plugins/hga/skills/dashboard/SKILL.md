@@ -93,6 +93,18 @@ The rows (one table, the `kind` column tells them apart; the schema of the recor
   an issue.
 - A run without a transcript has empty token and cost cells, and only `wall_s` (its `lead_s` equals it); a run
   without step times has all its time in Prepare. Empty cells are gaps, not zeros.
+- `outcome` (on every row of the run): `finished` / `unfinished` — the run wrote its record (step 12 `done` or
+  not); `aborted` — only its start marker exists, 24 hours after the start (`--stale-hours`): the run never
+  reached the report; `open` — only the marker, younger than that: it may still be going on; **empty** — a
+  record from before the markers existed, which never had one. An `aborted` or `open` run has a run row only:
+  no times, tokens or sections.
+- `closure` (on every row of a record): `verified_complete` / `completed_with_exceptions` (a step skipped) /
+  `report_sent` (the report went out while a step 0–11 was still open) — or empty while step 12 is not done and
+  on markers. Older records get it from their steps. A `finished` run with `report_sent` is a report, not a
+  finished checklist.
+- **Abort rate** = `aborted` / (`finished` + `unfinished` + `aborted`). `open` runs and runs with an empty
+  `outcome` are left out of both sides: an older run could not have been counted as aborted.
+
 **Agent usage** — beside the runs, the machine's whole agent use, planning work included:
 
 ```bash
@@ -105,18 +117,6 @@ cache reads), `cache_read_input_tokens`, `cache_creation_input_tokens`, `output_
 session, not only hga runs — so it has no repository and never adds to the run rows. Show its stderr lines too
 (unreadable lines, unpriced models, the cost note). No rows (no logs on this machine) is not an error: the
 page's section then says so.
-
-- `outcome` (on every row of the run): `finished` / `unfinished` — the run wrote its record (step 12 `done` or
-  not); `aborted` — only its start marker exists, 24 hours after the start (`--stale-hours`): the run never
-  reached the report; `open` — only the marker, younger than that: it may still be going on; **empty** — a
-  record from before the markers existed, which never had one. An `aborted` or `open` run has a run row only:
-  no times, tokens or sections.
-- `closure` (on every row of a record): `verified_complete` / `completed_with_exceptions` (a step skipped) /
-  `report_sent` (the report went out while a step 0–11 was still open) — or empty while step 12 is not done and
-  on markers. Older records get it from their steps. A `finished` run with `report_sent` is a report, not a
-  finished checklist.
-- **Abort rate** = `aborted` / (`finished` + `unfinished` + `aborted`). `open` runs and runs with an empty
-  `outcome` are left out of both sides: an older run could not have been counted as aborted.
 
 ## 3. Say who can read it
 

@@ -417,7 +417,7 @@ rate), first and last start date, and the API-price estimate. It takes the same 
 
 `hga_issue.py usage [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by host|model|day] [--format text|json|csv]`
 reads this machine's agent logs, not the knowledge base: every Claude Code session (`~/.claude/projects`,
-subagents included) and every Codex session (`$CODEX_HOME/sessions`, default `~/.codex/sessions`) in the period,
+subagents included) and every Codex session (`$CODEX_HOME/sessions` and `archived_sessions`, default `~/.codex`) in the period,
 planning work included — rows per host (`claude-code` / `codex`), model and day with sessions, calls, the four
 token fields (Codex's cached input counts as cache reads, not as input) and the API-price estimate (empty for a
 model without a price). A Codex session crossing the period's edge counts only its part inside. Codex's log is

@@ -74,7 +74,7 @@ Subcommands (GitHub calls go through the `gh` CLI; standard library only):
       Read-only: the token use and estimated API cost of every agent session on this machine in the period
       (both days inclusive, in the configured time zone), not only hga runs — Claude Code from its transcripts
       (`~/.claude/projects`, subagents included, each message id once) and Codex from its rollouts
-      (`$CODEX_HOME/sessions`, default `~/.codex/sessions`; each `token_count` event by its difference from the
+      (`$CODEX_HOME/sessions` and `archived_sessions`, default `~/.codex`; each `token_count` event by its difference from the
       cumulative total before it, at the model of the latest `turn_context`, on its own time, so a session
       crossing the period's edge counts only its part inside). Rows: `host` (`claude-code` / `codex`), `model`,
       `day` (empty when --by groups them away), `sessions`, `calls`, `input_tokens` (fresh input, without cache
@@ -1953,6 +1953,18 @@ def codex_sessions_dir() -> Path:
     return (Path(home) if home else Path.home() / ".codex") / "sessions"
 
 
+def codex_rollouts() -> list[Path]:
+    """The Codex rollouts: `sessions`, and `archived_sessions` beside it (where Codex moves an archived one)."""
+    sessions = codex_sessions_dir()
+    return [f for d in (sessions, sessions.with_name("archived_sessions")) if d.is_dir()
+            for f in sorted(d.rglob("rollout-*.jsonl"))]
+
+
+def _maybe_in_period(f: Path, since: datetime | None) -> bool:
+    """False for a log last written before the period: none of its events can be inside (logs are appended to)."""
+    return since is None or _file_time(f) >= since
+
+
 def usage_period(since: str | None, until: str | None) -> tuple[datetime | None, datetime | None]:
     """--since and --until (YYYY-MM-DD, both inclusive) as [start, end) in the configured time zone."""
     tz = local_tz()
@@ -1978,8 +1990,8 @@ def _in_period(t: datetime, since: datetime | None, until: datetime | None) -> b
     return (since is None or t >= since) and (until is None or t < until)
 
 
-def _usage_add(parts: dict, host: str, model: str, t: datetime, session: str, tok: dict) -> None:
-    key = (host, model, t.astimezone(local_tz()).strftime("%Y-%m-%d"))
+def _usage_add(parts: dict, tz: tzinfo, host: str, model: str, t: datetime, session: str, tok: dict) -> None:
+    key = (host, model, t.astimezone(tz).strftime("%Y-%m-%d"))
     p = parts.setdefault(key, {"sessions": set(), "calls": 0, **{k: 0 for k in TOKEN_KEYS}})
     p["sessions"].add(session)
     p["calls"] += 1
@@ -1987,7 +1999,7 @@ def _usage_add(parts: dict, host: str, model: str, t: datetime, session: str, to
         p[k] += tok.get(k) or 0
 
 
-def claude_usage(parts: dict, since, until, bad: Counter) -> None:
+def claude_usage(parts: dict, tz: tzinfo, since, until, bad: Counter) -> None:
     """Every Claude Code session's API responses in the period, read as `tokens` reads them: each message id
     once (a response is written as several lines, and subagent transcripts repeat their parent's)."""
     if not PROJECTS_DIR.is_dir():
@@ -1995,6 +2007,8 @@ def claude_usage(parts: dict, since, until, bad: Counter) -> None:
     files = sorted(PROJECTS_DIR.glob("*/*.jsonl")) + sorted(PROJECTS_DIR.glob("*/*/subagents/*.jsonl"))
     seen: set[str] = set()
     for f in files:
+        if not _maybe_in_period(f, since):
+            continue
         session = f.parent.parent.name if f.parent.name == "subagents" else f.stem
         for o in read_jsonl(f, bad):
             got = assistant_usage(o)
@@ -2004,20 +2018,30 @@ def claude_usage(parts: dict, since, until, bad: Counter) -> None:
             seen.add(mid)
             t = _time_or_none(o.get("timestamp")) or _file_time(f)
             if _in_period(t, since, until):
-                _usage_add(parts, "claude-code", model, t, session, usage)
+                _usage_add(parts, tz, "claude-code", model, t, session, usage)
 
 
-def codex_usage(parts: dict, since, until, bad: Counter, notes: list[str]) -> None:
-    """Every Codex session's token use in the period, from its rollouts (`$CODEX_HOME/sessions`). A rollout's
-    `token_count` events carry cumulative totals, so each counts by its difference from the previous one (a repeated
-    total adds nothing), at the model of the latest `turn_context` (a model switch splits the session) and on its
-    own time, so a session crossing the period's edge counts only its part inside. Without a time, an event counts
-    at the session's last activity, and a note says so."""
-    root = codex_sessions_dir()
-    if not root.is_dir():
-        return
+def _codex_total(info: dict, key: str) -> dict | None:
+    total = info.get(key)
+    if not isinstance(total, dict):
+        return None
+    return {k: int(total.get(k) or 0) for k in CODEX_FIELDS}
+
+
+def codex_usage(parts: dict, tz: tzinfo, since, until, bad: Counter, notes: list[str]) -> None:
+    """Every Codex session's token use in the period, from its rollouts (`$CODEX_HOME/sessions` and
+    `archived_sessions`). A rollout's `token_count` events carry cumulative totals, so each counts by its difference
+    from the previous one (a repeated total adds nothing), at the model of the latest `turn_context` (a model switch
+    splits the session) and on its own time, so a session crossing the period's edge counts only its part inside.
+    The totals start again when one falls, or when an event's total equals its own last turn's use while the one
+    before was not zero. An event already counted in another rollout (the same time and total: a forked or copied
+    session replays its history) counts once. Without a time, an event counts at the session's last activity, and
+    a note says so."""
     untimed = 0
-    for f in sorted(root.rglob("rollout-*.jsonl")):
+    counted: set[tuple] = set()
+    for f in codex_rollouts():
+        if not _maybe_in_period(f, since):
+            continue
         model, prev, last, events = "?", None, None, []
         for o in read_jsonl(f, bad):
             if not isinstance(o, dict):
@@ -2029,20 +2053,27 @@ def codex_usage(parts: dict, since, until, bad: Counter, notes: list[str]) -> No
             if o.get("type") == "turn_context" and isinstance(p.get("model"), str) and p["model"]:
                 model = p["model"]
             elif o.get("type") == "event_msg" and p.get("type") == "token_count":
-                total = (p.get("info") or {}).get("total_token_usage")
-                if not isinstance(total, dict):
-                    continue
+                info = p.get("info") if isinstance(p.get("info"), dict) else {}
                 try:
-                    cur = {k: int(total.get(k) or 0) for k in CODEX_FIELDS}
+                    cur, turn = _codex_total(info, "total_token_usage"), _codex_total(info, "last_token_usage")
                 except (TypeError, ValueError):
                     bad["lines"] += 1
                     continue
-                if prev and any(cur[k] < prev[k] for k in CODEX_FIELDS):
+                if cur is None:
+                    continue
+                if prev and (any(cur[k] < prev[k] for k in CODEX_FIELDS)
+                             or (cur == turn and cur != prev and any(prev.values()))):
                     prev = None  # the totals started again: this event's total is new use
                 delta = {k: cur[k] - (prev[k] if prev else 0) for k in CODEX_FIELDS}
                 prev = cur
-                if any(delta.values()):
-                    events.append((t, model, delta))
+                if not any(delta.values()):
+                    continue
+                if t is not None:
+                    mark = (t, tuple(cur.values()))
+                    if mark in counted:
+                        continue
+                    counted.add(mark)
+                events.append((t, model, delta))
         if not events:
             continue
         last = last or _file_time(f)
@@ -2051,7 +2082,7 @@ def codex_usage(parts: dict, since, until, bad: Counter, notes: list[str]) -> No
                 untimed += 1
                 t = last
             if _in_period(t, since, until):
-                _usage_add(parts, "codex", m, t, f.stem, {
+                _usage_add(parts, tz, "codex", m, t, f.stem, {
                     "input_tokens": max(d["input_tokens"] - d["cached_input_tokens"], 0),
                     "cache_read_input_tokens": d["cached_input_tokens"],
                     "cache_creation_input_tokens": d["cache_write_input_tokens"],
@@ -2067,13 +2098,14 @@ def usage_rows(since: datetime | None, until: datetime | None, by: str = "model"
     parts: dict = {}
     bad: Counter = Counter()
     notes: list[str] = []
-    claude_usage(parts, since, until, bad)
-    codex_usage(parts, since, until, bad, notes)
+    tz = local_tz()  # once: an unknown zone warns once, not per event
+    claude_usage(parts, tz, since, until, bad)
+    codex_usage(parts, tz, since, until, bad, notes)
     groups: dict = {}
     unpriced: set[str] = set()
     for (host, model, day), p in parts.items():
         key = (host, model if by in ("model", "day") else "", day if by == "day" else "")
-        g = groups.setdefault(key, {"sessions": set(), "calls": 0, **{k: 0 for k in TOKEN_KEYS}, "cost": None})
+        g = groups.setdefault(key, {"sessions": set(), "calls": 0, **{k: 0 for k in TOKEN_KEYS}, "cost": 0.0})
         g["sessions"] |= p["sessions"]
         g["calls"] += p["calls"]
         for k in TOKEN_KEYS:
@@ -2081,13 +2113,16 @@ def usage_rows(since: datetime | None, until: datetime | None, by: str = "model"
         cost = api_cost(model, p)
         if cost is None:
             unpriced.add(model)
-        else:
-            g["cost"] = (g["cost"] or 0.0) + cost
+            g["cost"] = None  # a part without a price leaves the row's cost empty, never a partial sum
+        elif g["cost"] is not None:
+            g["cost"] += cost
     rows = []
     for (host, model, day), g in sorted(groups.items()):
         rows.append({"host": host, "model": model, "day": day, "sessions": len(g["sessions"]), "calls": g["calls"],
                      **{k: g[k] for k in TOKEN_KEYS},
                      COST_COLUMN: None if g["cost"] is None else round(g["cost"], 6)})
+    if unpriced and by == "host":
+        notes.append("a host's cost is empty when one of its models has no price: --by model shows the priced ones")
     if bad["lines"]:
         notes.append(f"{bad['lines']} unreadable line(s) skipped (a session still writing, or a damaged log)")
     if unpriced:

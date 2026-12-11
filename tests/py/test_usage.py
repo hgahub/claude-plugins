@@ -132,6 +132,62 @@ def test_a_session_crossing_the_period_start_counts_its_in_period_part(hga, home
     assert rows_by(rows, "host")[("codex",)]["output_tokens"] == 100
 
 
+def test_restarted_totals_count_whole(hga, homes):
+    _projects, codex = homes
+    restart = codex_count(ts(DAY2, 12, 5), 5000, 200, 300)
+    restart["payload"]["info"]["last_token_usage"] = dict(restart["payload"]["info"]["total_token_usage"])
+    jsonl(codex / "sessions" / "rollout-a.jsonl", [
+        codex_turn("gpt-6.2-sol", ts(DAY2)), codex_count(ts(DAY2, 12, 1), 1000, 0, 100),
+        restart,  # no field fell, but the total is its own turn's use: the totals started again
+    ])
+    (row,) = hga.usage_rows(None, None, "model")[0]
+    assert (row["output_tokens"], row["cache_read_input_tokens"], row["input_tokens"]) == (400, 200, 1000 + 4800)
+
+
+def test_a_forked_rollout_does_not_count_the_replayed_history_again(hga, homes):
+    _projects, codex = homes
+    history = [codex_turn("gpt-6.2-sol", ts(DAY2)), codex_count(ts(DAY2, 12, 1), 1000, 0, 100)]
+    jsonl(codex / "sessions" / "rollout-a.jsonl", history)
+    jsonl(codex / "sessions" / "rollout-b.jsonl", history + [codex_count(ts(DAY2, 13), 1500, 0, 150)])
+    (row,) = hga.usage_rows(None, None, "model")[0]
+    assert (row["output_tokens"], row["calls"], row["sessions"]) == (150, 2, 2)
+
+
+def test_archived_codex_sessions_count(hga, homes):
+    _projects, codex = homes
+    jsonl(codex / "archived_sessions" / "rollout-old.jsonl", [
+        codex_turn("gpt-6.2-sol", ts(DAY2)), codex_count(ts(DAY2, 12, 1), 100, 0, 10)])
+    (row,) = hga.usage_rows(None, None, "model")[0]
+    assert row["output_tokens"] == 10
+
+
+def test_a_host_with_an_unpriced_model_has_no_partial_cost(hga, homes):
+    _projects, codex = homes
+    jsonl(codex / "sessions" / "rollout-a.jsonl", [
+        codex_turn("gpt-6.2-sol", ts(DAY2)), codex_count(ts(DAY2, 12, 1), 100, 0, 10),
+        codex_turn("codex-mystery-1", ts(DAY2, 12, 2)), codex_count(ts(DAY2, 12, 3), 200, 0, 20)])
+    rows, notes = hga.usage_rows(None, None, "host")
+    assert rows[0]["api_cost_usd_est"] is None and any("--by model" in n for n in notes)
+    by_model = rows_by(hga.usage_rows(None, None, "model")[0], "model")
+    assert by_model[("gpt-6.2-sol",)]["api_cost_usd_est"] > 0
+
+
+def test_an_unknown_time_zone_warns_once(hga, homes, capsys):
+    projects, _codex = homes
+    jsonl(projects / "p" / "s.jsonl", [claude_msg(f"m{i}", "claude-opus-5-5", ts(DAY2), out=1) for i in range(5)])
+    hga.CFG = {"timezone": "Nowhere/Nothing"}
+    hga.usage_rows(None, None, "day")
+    assert capsys.readouterr().err.count("unknown time zone") == 1
+
+
+def test_logs_last_written_before_the_period_are_not_read(hga, homes):
+    projects, _codex = homes
+    old = jsonl(projects / "p" / "s.jsonl", [claude_msg("m1", "claude-opus-5-5", ts(DAY1), out=1)])
+    os.utime(old, (0, 0))
+    assert not hga._maybe_in_period(old, hga.parse_ts(ts(DAY1)))
+    assert hga.usage_rows(*hga.usage_period(DAY1, None), "day")[0] == []
+
+
 def test_a_model_switch_splits_the_session(hga, homes):
     _projects, codex = homes
     jsonl(codex / "sessions" / "rollout-a.jsonl", [
