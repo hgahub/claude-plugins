@@ -401,9 +401,10 @@ record. Records are data for aggregation per repository and period; nothing read
 `hga_issue.py metrics [--repo owner/repo] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--format json|csv] [--cost]`
 flattens every schema-1 record (others are skipped with a warning) into rows for charts: `kind=run` (one per
 run), `kind=section` (one per run and section) and `kind=model` (one per run, section and model). Sections add
-up to their run, models to their section. `--cost` adds `api_cost_usd_est`: the tokens at Anthropic API list
-prices from a small table in the script — an estimate of what they would cost on the API, **not** what a Claude
-subscription costs.
+up to their run, models to their section. `--cost` adds `api_cost_usd_est`: the tokens at API list
+prices from `skills/issue/scripts/prices.json` (Claude models from Anthropic's pricing page, the GPT models Codex
+runs use from OpenAI's, each provider with its date and source; `~/.claude/hga/prices.json` adds or replaces
+entries) — an estimate of what they would cost on the API, **not** what a subscription costs.
 
 `hga_issue.py metrics --by repo [--cost] [--format text|json|csv]` is the **portfolio**: one line per
 repository and a last `(all)` line — runs, finished, abort rate, median and p90 lead time without pauses,
