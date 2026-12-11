@@ -1493,7 +1493,11 @@ def _read_prices(path: Path, required: bool) -> dict | None:
             bad(f'model "{prefix}" needs a "provider"')
         for k in PRICE_FIELDS:
             v = m.get(k)
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+            try:  # NaN and ±Infinity parse as floats; an int too large for a float raises
+                ok = not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(float(v)) and v >= 0
+            except OverflowError:
+                ok = False
+            if not ok:
                 bad(f'model "{prefix}": "{k}" must be a finite number ≥ 0')
     return {"providers": providers, "models": models}
 
@@ -1562,7 +1566,7 @@ def cost_note() -> str:
     limits = []
     if any(prefix.startswith("claude-haiku-5-5") for prefix in p["used"]):
         limits.append("Haiku 5.5 at its rate for prompts up to 100K tokens")
-    if any(e["provider"] == "openai" for e in used):
+    if any(prefix.startswith("gpt-") for prefix in p["used"]):
         limits.append("GPT models at their rates for prompts up to 272K tokens")
     if limits:
         note += "; " + " and ".join(limits) + " (the records are per section, not per request)"

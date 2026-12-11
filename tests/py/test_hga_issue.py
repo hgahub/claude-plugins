@@ -945,6 +945,8 @@ def test_an_unknown_model_stays_unpriced_and_is_named(hga, tmp_path, capsys):
                                      '"output": 1, "cache_write": 1, "cache_read": 1}}}',
                                      '{"models": {"x": {"provider": "anthropic", "input": Infinity, '
                                      '"output": 1, "cache_write": 1, "cache_read": 1}}}',
+                                     '{"models": {"x": {"provider": "anthropic", "input": 1' + "0" * 400 + ', '
+                                     '"output": 1, "cache_write": 1, "cache_read": 1}}}',
                                      '{"models": {"x": {"provider": "nobody", "input": 1, '
                                      '"output": 1, "cache_write": 1, "cache_read": 1}}}'])
 def test_a_malformed_price_file_is_an_error_naming_the_file(hga, tmp_path, content):
