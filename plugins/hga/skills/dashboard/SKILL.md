@@ -72,9 +72,19 @@ The rows (one table, the `kind` column tells them apart; the schema of the recor
 - `lead_s` = `wall_s` − `pause_s` (an empty `pause_s` counts as 0; an empty `wall_s` leaves it empty): the lead
   time without pauses — a machine that was off overnight shows as a pause, not as work. Pauses are measured per
   section too, so the sections' `lead_s` need not add up to the run's.
-- `api_cost_usd_est` is the tokens at Anthropic **API list prices** (a table in `hga_issue.py`): an estimate,
-  **not** what the Claude subscription costs. Wherever it shows (tile, axis, tooltip, legend), its label says
-  so.
+- `api_cost_usd_est` is the tokens at **API list prices**: an estimate, **not** what a Claude or ChatGPT
+  subscription costs. Wherever it shows (tile, axis, tooltip, legend), its label says so.
+- **The prices** are data, not code: `skills/issue/scripts/prices.json` (in the plugin) holds, per model-id
+  prefix, its provider and the input, output, cache-write and cache-read price in USD per million tokens — the
+  Claude models from Anthropic's pricing page and the GPT models that Codex runs record from OpenAI's — and per
+  provider the `as_of` date and `source` URL; the longest prefix of a model id wins. To add a model or correct a
+  price without waiting for a release, put a `prices.json` of the same shape next to the user's hga configuration
+  (`~/.claude/hga/prices.json`): its providers and models add to or replace the shipped ones, entry by entry (a
+  model entry is replaced whole). A malformed file stops `HGA metrics` with an error naming it. A model in neither
+  file stays unpriced — named in the "no API price for …" warning, its tokens left out of the estimate, never
+  counted as zero. The cost note (`note: api_cost_usd_est: …`) names each provider's date, an override that
+  applied, and that Haiku 5.5 and the GPT models are priced at their short-prompt rates (100K and 272K tokens):
+  the records are per section, not per request. Put the note on the page next to the cost figures.
 - `five_hour_*` is the **account's** five-hour plan usage at the run's start and end: every session of the
   account moves it, parallel ones included. Show it as context for the period, never summed or attributed to
   an issue.

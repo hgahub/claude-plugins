@@ -60,8 +60,9 @@ Subcommands (GitHub calls go through the `gh` CLI; standard library only):
       before the markers; `closure` on every row of a record (`verified_complete`, `completed_with_exceptions`,
       `report_sent`, or empty while step 12 is not done; from the steps for older records); `risk`, `size`,
       `effort` and `na_steps` (steps reported not_applicable) on every row of a record.
-      stderr gets the counts and the abort rate. --cost adds `api_cost_usd_est` to every row: the tokens at Anthropic API
-      list prices (a table in this script), an estimate, not what a Claude subscription costs.
+      stderr gets the counts and the abort rate. --cost adds `api_cost_usd_est` to every row: the tokens at API list
+      prices (`prices.json` next to this script; `~/.claude/hga/prices.json` adds or replaces entries), an
+      estimate, not what a subscription costs.
       --by repo: the portfolio instead of the rows — one line per repository and a last `(all)` line, from the
       run rows: `runs`, `recorded` (runs with a record), `finished`, `aborted`, `abort_rate` (aborted /
       (finished + unfinished + aborted), empty without such runs), `median_lead_s` / `p90_lead_s` (lead time
@@ -1448,33 +1449,70 @@ def cmd_metrics_record(a) -> int:
 
 # --- metrics aggregate ---------------------------------------------------------------------------
 
-# Anthropic API list prices, USD per million tokens: (input, output, cache write, cache read). Matched by the
-# longest prefix of the model id. Cache writes at the 5-minute rate (1.25 × input; a 1-hour write costs 2 ×), and
-# Haiku 5.5 at its rate for prompts up to 100K tokens. An estimate of what the tokens would cost on the API —
-# not what a Claude subscription costs.
-API_PRICES_AS_OF = "2026-11-03"
-API_PRICES: dict[str, tuple[float, float, float, float]] = {
-    "claude-fable-5-2": (8.0, 40.0, 10.0, 0.2),
-    "claude-mythos-5-2": (8.0, 40.0, 10.0, 0.2),
-    "claude-fable-5-1": (10.0, 50.0, 12.5, 0.25),
-    "claude-mythos-5-1": (10.0, 50.0, 12.5, 0.25),
-    "claude-fable-5": (10.0, 50.0, 12.5, 1.0),
-    "claude-mythos-5": (10.0, 50.0, 12.5, 1.0),
-    "claude-opus-5-5": (4.0, 20.0, 5.0, 0.2),
-    "claude-opus-5": (5.0, 25.0, 6.25, 0.5),
-    "claude-opus-4-8": (5.0, 25.0, 6.25, 0.5),
-    "claude-opus-4-7": (5.0, 25.0, 6.25, 0.5),
-    "claude-opus-4-6": (5.0, 25.0, 6.25, 0.5),
-    "claude-opus-4-5": (5.0, 25.0, 6.25, 0.5),
-    "claude-sonnet-5-5": (2.0, 10.0, 2.5, 0.1),
-    "claude-sonnet-5": (2.0, 10.0, 2.5, 0.2),
-    "claude-sonnet-4": (3.0, 15.0, 3.75, 0.3),
-    "claude-haiku-5-5": (0.1, 0.5, 0.125, 0.01),
-    "claude-haiku-4-5": (1.0, 5.0, 1.25, 0.1),
-}
+# API list prices, USD per million tokens, from `prices.json` next to this script (#144): per model-id prefix its
+# provider and (input, output, cache write, cache read), per provider the date and page they were read from. Matched
+# by the longest prefix of the model id. Cache writes at the 5-minute rate (Anthropic: 1.25 × input) or the 30-minute
+# one (OpenAI); Haiku 5.5 at its rate for prompts up to 100K tokens and the GPT models at theirs up to 272K: the
+# records are per model and section, not per request, so the long-context rates cannot be applied. A `prices.json`
+# next to the user's configuration adds or replaces entries. An estimate of what the tokens would cost on the API —
+# not what a subscription costs. A model without a price stays unpriced, never zero.
+PRICE_FIELDS = ("input", "output", "cache_write", "cache_read")
+PRICES_FILE = Path(__file__).resolve().with_name("prices.json")
+_PRICES: dict | None = None
+
+
+def user_prices_path() -> Path:
+    return user_config_path().parent / "prices.json"
+
+
+def _read_prices(path: Path, required: bool) -> dict | None:
+    """One price file, checked: None if an optional file is absent; any defect exits naming the file."""
+    if not required and not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))  # a BOM reads like none (#124, #134)
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"invalid price file {path}: {e}")
+
+    def bad(why: str):
+        raise SystemExit(f"invalid price file {path}: {why}")
+
+    if not isinstance(data, dict):
+        bad("not a JSON object")
+    providers, models = data.get("providers", {}), data.get("models", {})
+    if not isinstance(providers, dict) or not isinstance(models, dict):
+        bad('"providers" and "models" must be objects')
+    for name, p in providers.items():
+        if not isinstance(p, dict) or not all(isinstance(p.get(k), str) and p[k] for k in ("as_of", "source")):
+            bad(f'provider "{name}" needs "as_of" and "source"')
+    for prefix, m in models.items():
+        if not isinstance(m, dict) or not isinstance(m.get("provider"), str) or not m["provider"]:
+            bad(f'model "{prefix}" needs a "provider"')
+        for k in PRICE_FIELDS:
+            v = m.get(k)
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+                bad(f'model "{prefix}": "{k}" must be a number ≥ 0')
+    return {"providers": providers, "models": models}
+
+
+def prices() -> dict:
+    """The shipped prices with the user's override merged in, entry by entry; read once."""
+    global _PRICES
+    if _PRICES is None:
+        base = _read_prices(PRICES_FILE, required=True)
+        over_path = user_prices_path()
+        over = _read_prices(over_path, required=False)
+        # "used": the providers whose prices priced a cost so far, for the cost note
+        out = {"providers": dict(base["providers"]), "models": dict(base["models"]), "override": None, "used": set()}
+        if over is not None:
+            out["providers"].update(over["providers"])
+            out["models"].update(over["models"])
+            out["override"] = str(over_path)
+        _PRICES = out
+    return _PRICES
+
+
 COST_COLUMN = "api_cost_usd_est"
-COST_NOTE = (f"{COST_COLUMN}: an estimate at Anthropic API list prices ({API_PRICES_AS_OF}), "
-             "not what a Claude subscription costs")
 METRICS_COLUMNS = (
     "kind", "run", "repo", "issue", "verb", "date", "started_at", "ended_at", "finished", "outcome", "closure",
     "difficulty",
@@ -1487,16 +1525,37 @@ METRICS_COLUMNS = (
 TOKEN_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 
 
+def _price_entry(model: str) -> dict | None:
+    models = prices()["models"]
+    best = max((p for p in models if model.startswith(p)), key=len, default=None)
+    return models[best] if best else None
+
+
 def api_price(model: str) -> tuple[float, float, float, float] | None:
-    best = max((p for p in API_PRICES if model.startswith(p)), key=len, default=None)
-    return API_PRICES[best] if best else None
+    """(input, output, cache write, cache read) in USD per million tokens, or None for a model without a price."""
+    entry = _price_entry(model)
+    return tuple(float(entry[k]) for k in PRICE_FIELDS) if entry else None
+
+
+def cost_note() -> str:
+    """The cost column's caveat: which providers' prices, of which date, priced the costs so far; and the limits."""
+    p = prices()
+    used = sorted(p["used"])
+    dates = ", ".join(f"{name} {p['providers'].get(name, {}).get('as_of', 'undated')}" for name in used)
+    note = (f"{COST_COLUMN}: an estimate at API list prices ({dates or 'no priced model'}), not what a subscription "
+            "costs; Haiku 5.5 at its rate for prompts up to 100K tokens and GPT models at theirs up to 272K")
+    if p["override"]:
+        note += f"; the user's price override {p['override']} applied"
+    return note
 
 
 def api_cost(model: str, tok: dict) -> float | None:
     """The tokens' cost at API list prices in USD, or None for a model without a price."""
-    price = api_price(model)
-    if price is None:
+    entry = _price_entry(model)
+    if entry is None:
         return None
+    prices()["used"].add(entry["provider"])
+    price = tuple(float(entry[k]) for k in PRICE_FIELDS)
     return sum((tok.get(k) or 0) * p for k, p in zip(TOKEN_KEYS, price)) / 1_000_000
 
 
@@ -1791,7 +1850,7 @@ def cmd_metrics(a) -> int:
     if summary:
         print(f"note: {summary}", file=sys.stderr)
     if a.cost:
-        print(f"note: {COST_NOTE}", file=sys.stderr)
+        print(f"note: {cost_note()}", file=sys.stderr)
     if a.by == "repo":
         rows = portfolio(rows, a.cost)
         columns = list(PORTFOLIO_COLUMNS) + ([COST_COLUMN] if a.cost else [])

@@ -877,6 +877,97 @@ def test_api_cost_from_the_price_table(hga):
     assert hga.api_cost("unknown-model", tok(1, 1)) is None
 
 
+# The Claude prices as the dict in hga_issue.py held them before prices.json (#144), at b9cd06a.
+OLD_CLAUDE_PRICES = {
+    "claude-fable-5-2": (8.0, 40.0, 10.0, 0.2), "claude-mythos-5-2": (8.0, 40.0, 10.0, 0.2),
+    "claude-fable-5-1": (10.0, 50.0, 12.5, 0.25), "claude-mythos-5-1": (10.0, 50.0, 12.5, 0.25),
+    "claude-fable-5": (10.0, 50.0, 12.5, 1.0), "claude-mythos-5": (10.0, 50.0, 12.5, 1.0),
+    "claude-opus-5-5": (4.0, 20.0, 5.0, 0.2), "claude-opus-5": (5.0, 25.0, 6.25, 0.5),
+    "claude-opus-4-8": (5.0, 25.0, 6.25, 0.5), "claude-opus-4-7": (5.0, 25.0, 6.25, 0.5),
+    "claude-opus-4-6": (5.0, 25.0, 6.25, 0.5), "claude-opus-4-5": (5.0, 25.0, 6.25, 0.5),
+    "claude-sonnet-5-5": (2.0, 10.0, 2.5, 0.1), "claude-sonnet-5": (2.0, 10.0, 2.5, 0.2),
+    "claude-sonnet-4": (3.0, 15.0, 3.75, 0.3), "claude-haiku-5-5": (0.1, 0.5, 0.125, 0.01),
+    "claude-haiku-4-5": (1.0, 5.0, 1.25, 0.1),
+}
+PRICES_FILE = Path(__file__).resolve().parents[2] / "plugins" / "hga" / "skills" / "issue" / "scripts" / "prices.json"
+
+
+def test_prices_live_in_the_data_file_with_the_old_claude_values(hga):
+    data = json.loads(PRICES_FILE.read_text(encoding="utf-8"))
+    claude = {k: v for k, v in data["models"].items() if v["provider"] == "anthropic"}
+    assert set(claude) == set(OLD_CLAUDE_PRICES)
+    for prefix, price in OLD_CLAUDE_PRICES.items():
+        assert hga.api_price(prefix) == price, prefix
+    for name, provider in data["providers"].items():
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", provider["as_of"]) and provider["source"].startswith("https://"), name
+    assert not hasattr(hga, "API_PRICES") and not hasattr(hga, "API_PRICES_AS_OF")
+
+
+def test_gpt_models_that_codex_records_are_priced_from_openai(hga):
+    data = json.loads(PRICES_FILE.read_text(encoding="utf-8"))
+    assert data["providers"]["openai"]["source"].startswith("https://developers.openai.com/api/docs/pricing")
+    # gpt-6.2-sol is what Codex wrote into its rollouts; (input, output, 30m cache write, cached input)
+    assert hga.api_price("gpt-6.2-sol") == (2.0, 10.0, 2.5, 0.1)
+    assert hga.api_price("gpt-6-sol") == (2.0, 10.0, 2.5, 0.2)  # not the 6.2 price by a shorter prefix
+    assert hga.api_cost("gpt-6.2-sol", tok(1_000_000, 100_000, 0, 2_000_000)) == pytest.approx(3.2)
+
+
+def test_a_user_override_adds_and_replaces_entries(hga, tmp_path, capsys):
+    write(tmp_path / "prices.json", {"providers": {"acme": {"as_of": "2026-12-01", "source": "https://acme.test/p"}},
+                                     "models": {"claude-opus-5-5": {"provider": "anthropic", "input": 1, "output": 2,
+                                                                    "cache_write": 3, "cache_read": 4},
+                                                "acme-coder": {"provider": "acme", "input": 1, "output": 1,
+                                                               "cache_write": 1, "cache_read": 1}}})
+    assert hga.api_price("claude-opus-5-5") == (1.0, 2.0, 3.0, 4.0)  # replaced
+    assert hga.api_price("acme-coder-2") == (1.0, 1.0, 1.0, 1.0)  # added
+    assert hga.api_price("claude-opus-5") == (5.0, 25.0, 6.25, 0.5)  # the rest stays
+    metrics_kb(tmp_path)
+    _rows, err = metrics_out(hga, capsys, "--repo", "acme/web-app", "--cost")
+    assert "override" in err and str(tmp_path / "prices.json") in err
+
+
+def test_an_unknown_model_stays_unpriced_and_is_named(hga, tmp_path, capsys):
+    assert hga.api_price("codex-auto-review") is None and hga.api_cost("codex-auto-review", tok(5, 5)) is None
+    m = tmp_path / "kb" / "metrics"
+    write(m / "acme" / "web-app" / "7-20261001T070000Z.json",
+          a_record(models={"claude-opus-5-5": tok(1_000_000, 0), "gpt-6.2-sol": tok(1_000_000, 0),
+                           "codex-auto-review": tok(10, 10)}, sections=[]))
+    rows, err = metrics_out(hga, capsys, "--cost")
+    assert "no API price for codex-auto-review:" in err  # only the unknown one: the GPT model is priced now
+    # Opus 1M × $4 + GPT-6.2 sol 1M × $2; the unknown model adds nothing, not zero-priced tokens
+    assert [r["api_cost_usd_est"] for r in rows if r["kind"] == "run"] == [6.0]
+
+
+@pytest.mark.parametrize("content", ["{not json", '{"models": {"x": {"provider": "anthropic", "input": 1}}}',
+                                     '{"models": []}', '{"models": {"x": {"provider": "anthropic", "input": -1, '
+                                     '"output": 1, "cache_write": 1, "cache_read": 1}}}'])
+def test_a_malformed_price_file_is_an_error_naming_the_file(hga, tmp_path, content):
+    (tmp_path / "prices.json").write_text(content, encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        hga.api_price("claude-opus-5-5")
+    assert str(tmp_path / "prices.json") in str(e.value)
+
+
+def test_a_price_file_with_a_bom_reads_like_one_without(hga, tmp_path):
+    body = json.dumps({"models": {"bom-model": {"provider": "anthropic", "input": 1, "output": 2,
+                                                "cache_write": 3, "cache_read": 4}}})
+    (tmp_path / "prices.json").write_bytes(b"\xef\xbb\xbf" + body.encode("utf-8"))
+    assert hga.api_price("bom-model") == (1.0, 2.0, 3.0, 4.0)
+
+
+def test_the_cost_note_names_the_providers_dates_and_the_haiku_limit(hga, tmp_path, capsys):
+    data = json.loads(PRICES_FILE.read_text(encoding="utf-8"))
+    m = tmp_path / "kb" / "metrics"
+    write(m / "acme" / "web-app" / "7-20261001T070000Z.json",
+          a_record(models={"claude-opus-5-5": tok(1, 1), "gpt-6.2-sol": tok(1, 1)}, sections=[]))
+    _rows, err = metrics_out(hga, capsys, "--cost")
+    note = next(line for line in err.splitlines() if line.startswith("note: api_cost_usd_est"))
+    for name in ("anthropic", "openai"):
+        assert data["providers"][name]["as_of"] in note and name in note.lower()
+    assert "Haiku 5.5" in note and "100K" in note
+    assert "override" not in note
+
+
 def test_metrics_rows_per_run_section_and_model(hga, tmp_path, capsys):
     metrics_kb(tmp_path)
     rows, err = metrics_out(hga, capsys, "--repo", "ACME/Web-App", "--cost")
@@ -908,7 +999,7 @@ def test_metrics_rows_per_run_section_and_model(hga, tmp_path, capsys):
     # a run without a transcript: no tokens, no estimate, still a row
     no_tok = runs[1]
     assert no_tok["total_tokens"] is None and no_tok["api_cost_usd_est"] is None
-    assert "API list prices" in err and "not what a Claude subscription costs" in err
+    assert "API list prices" in err and "not what a subscription costs" in err
 
 
 def test_metrics_lead_time_without_pauses(hga, tmp_path, capsys):
