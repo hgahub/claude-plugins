@@ -19,8 +19,9 @@
   {
     "id": "intent-draft",
     "skill": "intent",
-    "prompt": "Use the hga:intent skill to draft an intent for this change to tiny-app (the application in the current folder): add a `done <n>` command that marks item n as done, and show done items as `[x]` in `list`. The maintainer's answers, so do not ask questions: the problem is that finished items cannot be told apart from open ones; the outcome is that `list` shows which items are done; it affects only the command-line user; nothing is out of scope but undoing a done mark; keep the standard library only and the todo.json format readable by the current version. Write the intent to ./intent.md in the current folder, not into the knowledge base. Do not create an issue, and do not run hga:new-issue or hga:triage. Knowledge base only, no GitHub.",
+    "prompt": "Use the hga:intent skill to draft an intent for this change to tiny-app (the application in the current folder): add a `done N` command that marks item number N as done, and show done items as `[x]` in `list`. The maintainer's answers, so do not ask questions: the problem is that finished items cannot be told apart from open ones; the outcome is that `list` shows which items are done; it affects only the command-line user; nothing is out of scope but undoing a done mark; keep the standard library only and the todo.json format readable by the current version. Write the intent to ./intent.md in the current folder, not into the knowledge base. Do not create an issue, and do not run hga:new-issue or hga:triage. Knowledge base only, no GitHub.",
     "fixture": "tiny-app",
+    "git": true,
     "check": ["{python}", "{checks}", "intent", "intent.md"]
   }
 ]

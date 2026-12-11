@@ -5,8 +5,8 @@
 
 Runs each task of `smoke-test/tasks.json` through a host CLI headless, each in a fresh temporary copy of its
 fixture, then the task's model-free check in that copy, and appends one JSON line per run to
-`smoke-test/results.jsonl` (`--results` names another file). Exit 1 if any run failed; a host whose CLI is not
-installed is reported as skipped, not failed.
+`smoke-test/results.jsonl` (`--results` names another file). Exit 1 if any run failed, or if none ran; a host whose
+CLI is not installed is reported as skipped, not failed.
 
   claude  `claude -p --plugin-dir <repo>/plugins/hga --output-format json <prompt>` — the plugin of this checkout,
           with the installed `hga@hga-plugins` turned off for the run.
@@ -39,6 +39,7 @@ import contextlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -84,6 +85,10 @@ def load_tasks(path: Path, fixtures: Path) -> list[dict]:
         timeout = t.get("timeout")
         if timeout is not None and (not isinstance(timeout, int) or isinstance(timeout, bool) or timeout < 1):
             raise ValueError(f"{where}: `timeout` is a positive number of seconds")
+        if "kb" in t and (not isinstance(t["kb"], str) or not t["kb"].strip()):
+            raise ValueError(f"{where}: `kb` is a folder name (text)")
+        if "git" in t and not isinstance(t["git"], bool):
+            raise ValueError(f"{where}: `git` is true or false")
         for k in ("fixture", "kb"):
             if k in t and not (fixtures / t[k]).is_dir():
                 raise ValueError(f"{where}: `{k}` {t[k]!r} is not a folder under {fixtures}")
@@ -93,8 +98,9 @@ def load_tasks(path: Path, fixtures: Path) -> list[dict]:
 def host_command(host: str, exe: list[str], prompt: str, model: str | None, work: Path, kb: Path) -> list[str]:
     if host == "claude":
         settings = json.dumps({"enabledPlugins": {"hga@hga-plugins": False}})
+        # no user-level settings (their plugins, hooks and permissions), no MCP servers
         cmd = [*exe, "-p", "--plugin-dir", str(PLUGIN), "--output-format", "json", "--no-session-persistence",
-               "--strict-mcp-config", "--settings", settings, "--permission-mode", "acceptEdits",
+               "--setting-sources", "project,local", "--strict-mcp-config", "--settings", settings, "--permission-mode", "acceptEdits",
                "--allowedTools", *CLAUDE_TOOLS]
         if model:
             cmd += ["--model", model]
@@ -166,16 +172,14 @@ def run_task(task: dict, host: str, exe: list[str], run: int, model: str | None,
             error = git_init(work, env)
         out = err = ""
         if error is None:
+            limit = task.get("timeout") or timeout
             try:
-                p = subprocess.run(host_command(host, exe, task["prompt"], model, work, kb), cwd=work, env=env,
-                                   capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                   timeout=task.get("timeout") or timeout, stdin=subprocess.DEVNULL)
-                out, err = p.stdout or "", p.stderr or ""
-                if p.returncode != 0:
-                    error = f"{host} exited {p.returncode}"
-            except subprocess.TimeoutExpired as e:
-                out, err = _text(e.stdout), _text(e.stderr)
-                error = f"{host} timed out after {task.get('timeout') or timeout} s"
+                code, out, err = run_host(host_command(host, exe, task["prompt"], model, work, kb), work, env,
+                                          limit, tmp)
+                if code is None:
+                    error = f"{host} timed out after {limit} s"
+                elif code != 0:
+                    error = f"{host} exited {code}"
             except OSError as e:
                 error = f"{host} did not start: {e}"
         tokens, cost = usage_of(host, out)
@@ -217,6 +221,20 @@ def host_text(host: str, out: str) -> str:
     return out
 
 
+def remove(path: Path) -> None:
+    """Removes a folder, read-only files too (Git's objects on Windows); what still resists stays."""
+    def again(func, p, *_):
+        try:
+            os.chmod(p, stat.S_IWRITE)
+            func(p)
+        except OSError:
+            pass
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=again)
+    else:
+        shutil.rmtree(path, onerror=again)
+
+
 @contextlib.contextmanager
 def scratch(prefix: str, base: Path | None = None):
     """A temporary folder, removed afterwards. A host's sandbox can leave a folder the runner may not remove
@@ -227,14 +245,43 @@ def scratch(prefix: str, base: Path | None = None):
     try:
         yield tmp
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        remove(tmp)
         if tmp.exists():
             print(f"smoke-test: could not remove {tmp} (a host sandbox's permissions?); remove it by hand",
                   file=sys.stderr)
 
 
-def _text(b) -> str:
-    return b.decode("utf-8", "replace") if isinstance(b, bytes) else (b or "")
+def run_host(cmd: list[str], cwd: Path, env: dict, timeout: int, tmp: Path) -> tuple[int | None, str, str]:
+    """(exit code, or None on a timeout; stdout; stderr). The output goes to files, not pipes, and a timeout kills
+    the host's whole process tree: a grandchild that keeps a pipe open (an npm shim's node, a running tool) can
+    neither hang the runner nor write on in a folder being removed."""
+    outf, errf = tmp / "host.out", tmp / "host.err"
+    group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+             else {"start_new_session": True})
+    with open(outf, "wb") as o, open(errf, "wb") as e:
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=o, stderr=e, stdin=subprocess.DEVNULL, **group)
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_tree(proc)
+            code = None
+    read = lambda f: f.read_text(encoding="utf-8", errors="replace")  # noqa: E731
+    return code, read(outf), read(errf)
+
+
+def kill_tree(proc: subprocess.Popen) -> None:
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+    else:
+        import signal
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    try:
+        proc.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
 
 
 def git_init(work: Path, env: dict) -> str | None:
@@ -295,7 +342,7 @@ def main(argv: list[str] | None = None, bins: dict | None = None) -> int:
     bins = bins if bins is not None else {h: find_host(h) for h in hosts}
     results = Path(a.results)
     results.parent.mkdir(parents=True, exist_ok=True)
-    failed = 0
+    failed = ran = 0
     for host in hosts:
         for task in tasks:
             if host not in task.get("hosts", HOSTS):
@@ -305,12 +352,16 @@ def main(argv: list[str] | None = None, bins: dict | None = None) -> int:
                 rec = (run_task(task, host, exe, run, a.model, a.timeout, fixtures, Path(a.scratch)) if exe
                        else skipped(task, host, a.model, run, f"{host} is not installed (not on PATH)"))
                 failed += rec["status"] == "failed"
+                ran += rec["status"] != "skipped"
                 with open(results, "a", encoding="utf-8") as fh:
                     fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 extra = f" · ${rec['cost_usd']:.2f}" if rec.get("cost_usd") is not None else ""
                 print(f"{rec['status']:<7} {host:<6} {task['id']} #{run} · {rec['seconds']} s{extra}"
                       + (f" · {rec['error_tail'].splitlines()[0]}" if rec["status"] != "passed" and rec["error_tail"] else ""))
     print(f"results: {results}")
+    if not ran:  # all skipped, or nothing selected: no green release step from a run that ran nothing
+        print("smoke-test: no task ran", file=sys.stderr)
+        return 1
     return 1 if failed else 0
 
 

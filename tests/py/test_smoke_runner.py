@@ -20,6 +20,10 @@ if out:
 mode = os.environ.get("FAKE_MODE", "ok")
 if mode == "sleep":
     time.sleep(30)
+if mode == "grandchild":  # a child that keeps the output open, like an npm shim's node
+    import subprocess
+    subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    time.sleep(60)
 if mode == "crash":
     print("the host broke", file=sys.stderr)
     sys.exit(3)
@@ -95,6 +99,8 @@ def test_the_three_release_tasks_load_with_fixtures_and_model_free_checks(smoke)
     ([{"id": "a", "skill": "s", "prompt": "p", "fixture": "app", "check": ["x"], "hosts": ["gemini"]}], "`hosts`"),
     ([{"id": "a", "skill": "s", "prompt": "p", "fixture": "app", "check": ["x"], "timeout": 0}], "`timeout`"),
     ([{"id": "a", "skill": "s", "prompt": "p", "fixture": "app", "check": ["x"]}] * 2, "duplicate id"),
+    ([{"id": "a", "skill": "s", "prompt": "p", "fixture": "app", "check": ["x"], "kb": None}], "`kb`"),
+    ([{"id": "a", "skill": "s", "prompt": "p", "fixture": "app", "check": ["x"], "git": "yes"}], "`git`"),
 ])
 def test_a_broken_task_file_is_refused_with_its_reason(smoke, setup, tmp_path, capsys, bad, msg):
     args, tasks, results, bins = setup
@@ -147,10 +153,11 @@ def test_a_host_that_fails_or_times_out_fails_the_run(smoke, setup, monkeypatch)
     assert "timed out after 1 s" in lines(results)[-1]["error_tail"]
 
 
-def test_a_missing_host_is_skipped_not_failed(smoke, setup, monkeypatch):
+def test_a_missing_host_is_skipped_not_failed(smoke, setup, monkeypatch, capsys):
     args, tasks, results, bins = setup
     monkeypatch.setattr(smoke.shutil, "which", lambda name: None)
-    assert smoke.main([*args, "--host", "both"]) == 0
+    assert smoke.main([*args, "--host", "both"]) == 1  # nothing ran: no green release step
+    assert "no task ran" in capsys.readouterr().err
     recs = lines(results)
     assert [(r["host"], r["status"], r["passed"]) for r in recs] == [("claude", "skipped", None), ("codex", "skipped", None)]
     assert "not installed" in recs[0]["error_tail"] and all(set(r) == FIELDS for r in recs)
@@ -176,6 +183,7 @@ def test_each_run_is_isolated_from_the_real_knowledge_base_config_and_github(smo
     assert argv[argv.index("--plugin-dir") + 1] == str(REPO / "plugins" / "hga")
     assert json.loads(argv[argv.index("--settings") + 1]) == {"enabledPlugins": {"hga@hga-plugins": False}}
     assert argv[-2:] == ["--", "do it"] and "-p" in argv
+    assert argv[argv.index("--setting-sources") + 1] == "project,local" and "--strict-mcp-config" in argv
 
 
 def test_the_task_kb_fixture_and_git_setup(smoke, setup, tmp_path, monkeypatch):
@@ -205,14 +213,14 @@ def test_codex_runs_exec_and_sums_its_turns_usage(smoke, setup, tmp_path, monkey
 
 def test_a_folder_the_runner_cannot_remove_is_reported_not_a_crash(smoke, setup, monkeypatch, capsys):
     args, tasks, results, bins = setup
-    real, kept = smoke.shutil.rmtree, []
-    monkeypatch.setattr(smoke.shutil, "rmtree", lambda path, **k: kept.append(path))
+    real, kept = smoke.remove, []
+    monkeypatch.setattr(smoke, "remove", lambda path: kept.append(path))
     try:
         assert smoke.main([*args, "--runs", "2"], bins=bins) == 0
         assert len(lines(results)) == 2 and "could not remove" in capsys.readouterr().err
     finally:
         for path in kept:
-            real(path, ignore_errors=True)
+            real(path)
 
 
 def test_only_and_hosts_select_the_runs(smoke, setup, capsys):
@@ -271,3 +279,30 @@ def test_a_file_the_check_may_not_read_fails_with_its_reason(checks, monkeypatch
     monkeypatch.setattr(checks, "main", denied)
     assert checks.guarded(["intent", "intent.md"]) == 1
     assert "cannot read what the host wrote" in capsys.readouterr().out
+
+
+def test_a_timeout_kills_the_hosts_whole_tree(smoke, setup, monkeypatch):
+    import time
+    args, tasks, results, bins = setup
+    monkeypatch.setenv("FAKE_MODE", "grandchild")
+    tasks({"id": "t1", "skill": "s", "prompt": "p", "fixture": "app", "check": CHECK_OK, "timeout": 2})
+    started = time.monotonic()
+    assert smoke.main(args, bins=bins) == 1
+    assert time.monotonic() - started < 40
+    assert "timed out after 2 s" in lines(results)[-1]["error_tail"]
+
+
+def test_the_intent_task_has_a_commit_to_cite_and_no_angle_placeholder(smoke):
+    task = next(t for t in smoke.load_tasks(SMOKE / "tasks.json", SMOKE / "fixtures") if t["skill"] == "intent")
+    assert task["git"] is True and "<" not in task["prompt"]
+
+
+def test_the_scratch_removal_takes_read_only_files_too(smoke, tmp_path):
+    import os, stat
+    d = tmp_path / "run" / ".git" / "objects"
+    d.mkdir(parents=True)
+    f = d / "ab"
+    f.write_text("x", encoding="utf-8")
+    os.chmod(f, stat.S_IREAD)
+    smoke.remove(tmp_path / "run")
+    assert not (tmp_path / "run").exists()
