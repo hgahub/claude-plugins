@@ -1974,7 +1974,7 @@ def done_on(hga, head, repo="acme/web-app", num=18, verdict="DONE", accepted=Fal
     """A recorded done review (#141) of the head, as `HGA done-review` writes it."""
     data = hga.load_evidence(repo, num)
     data["done_review"] = {"verdict": verdict, "head": head, "pr": pr_num, "unchecked": [], "rounds": 1,
-                           "accepted_by_maintainer": accepted, "at": "x"}
+                           "accepted_by_maintainer": accepted, "run": hga.current_run(repo, num), "at": "x"}
     hga.save_evidence(repo, num, data)
 
 
@@ -2767,3 +2767,55 @@ def test_quantile(hga):
     assert hga._quantile([3.0], 0.9) == 3.0
     assert hga._quantile([1.0, 2.0, 3.0, 4.0], 0.5) == 2.5
     assert hga._quantile([10.0, 0.0, 20.0], 0.9) == pytest.approx(18.0)
+
+
+def test_done_review_reads_a_fenced_answer(hga, ev, tmp_path, monkeypatch):
+    fake_gh(hga, monkeypatch, pr(A))
+    assert done_review(hga, tmp_path, "```text\nC1 · met · x\nVERDICT: DONE\n```\n") == 0
+    assert ev()["done_review"]["verdict"] == "DONE"
+
+
+def test_done_review_takes_an_uppercase_head(hga, ev, tmp_path, monkeypatch):
+    fake_gh(hga, monkeypatch, pr(A))
+    assert done_review(hga, tmp_path, "VERDICT: DONE", head=A.upper()) == 0
+    assert ev()["done_review"]["head"] == A
+
+
+def test_an_acceptance_needs_a_recorded_review_of_its_head(hga, ev, tmp_path, monkeypatch, capsys):
+    fake_gh(hga, monkeypatch, pr(B))
+    assert done_review(hga, tmp_path, "VERDICT: DONE", "--accepted-by-maintainer", head=A) == 5
+    assert "done_review" not in hga.load_evidence("acme/web-app", 18)
+    assert "no done review of it is recorded" in capsys.readouterr().err
+
+
+def test_an_acceptance_keeps_the_recorded_verdict_and_gaps(hga, ev, tmp_path, monkeypatch):
+    fake_gh(hga, monkeypatch, pr(A))
+    assert done_review(hga, tmp_path, "C4 · gap · no test\nC2 · not checked · browser\nVERDICT: NOT DONE") == 1
+    fake_gh(hga, monkeypatch, pr(B))
+    assert done_review(hga, tmp_path, "VERDICT: DONE", "--accepted-by-maintainer", head=A) == 0
+    rec = ev()["done_review"]
+    assert (rec["verdict"], rec["unchecked"], rec["head"], rec["accepted_head"], rec["rounds"]) == (
+        "NOT DONE", ["C2"], A, B, 1)
+
+
+def test_a_done_review_from_an_earlier_run_does_not_pass_step8(hga):
+    data = {"done_review": {"verdict": "DONE", "head": A, "pr": 7, "run": 1000}}
+    assert hga.done_review_fact(data, 7, A, 1000)["ok"] is True
+    f = hga.done_review_fact(data, 7, A, 2000)
+    assert f["ok"] is False and "earlier run" in f["detail"]
+
+
+def test_done_review_rounds_skip_a_record_without_a_run(hga, ev):
+    data = hga.load_evidence("acme/web-app", 18)
+    data["done_review"] = {"verdict": "DONE", "head": A, "pr": 7, "rounds": 2, "run": None}
+    hga.save_evidence("acme/web-app", 18, data)
+    assert hga.done_review_rounds("acme/web-app", 18, 1000) is None
+    assert hga.done_review_rounds("acme/web-app", 18) == 2
+
+
+def test_the_done_review_prompt_has_the_partial_prs_deferred_scope():
+    text = (Path(__file__).resolve().parents[2] / "plugins/hga/skills/issue/references/done-review.md").read_text(
+        encoding="utf-8")
+    assert "Deliberately left for later in this PR:" in text
+    assert "met | gap | not checked | deferred" in text
+    assert 'only "not checked" or "deferred" does not make it' in text

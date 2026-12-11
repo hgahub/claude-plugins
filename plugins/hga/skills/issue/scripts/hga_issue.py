@@ -2645,7 +2645,7 @@ def review_facts(repo: str, num: int, pr: int, data: dict, view: dict, closed_wi
                          + ", ".join(f"{label} ({h[:7]})" for label, h in known) + ": run evidence --step 7 again")
     else:
         unchanged = fact("head_unchanged", False, "no passing step-7 record and no review entry: run evidence --step 7")
-    facts = [unchanged, *ci_facts(repo, head), done_review_fact(data, pr, head)]
+    facts = [unchanged, *ci_facts(repo, head), done_review_fact(data, pr, head, current_run(repo, num))]
     provider = (cfg()["review"].get("provider") or "local").lower()
     if provider == "local":
         facts.append(fact("bot_review_clean", True, "review.provider local: no bot (the code-review result stays reported)"))
@@ -2670,14 +2670,16 @@ def review_facts(repo: str, num: int, pr: int, data: dict, view: dict, closed_wi
     return facts
 
 
-def done_review_fact(data: dict, pr: int, head: str) -> dict:
-    """Step 8: the fresh-context done review (#141) of this PR judged this head DONE, or the maintainer accepted its
-    NOT DONE for this head."""
+def done_review_fact(data: dict, pr: int, head: str, run: int | None = None) -> dict:
+    """Step 8: the fresh-context done review (#141) of this PR, in this run, judged this head DONE, or the
+    maintainer accepted its NOT DONE for this head."""
     dr = data.get("done_review")
     if not isinstance(dr, dict) or not dr.get("head"):
         return fact("done_review", False, "no done review recorded: run HGA done-review")
     if dr.get("pr") != pr:
         return fact("done_review", False, f"the done review is for PR #{dr.get('pr')}, not #{pr}")
+    if dr.get("run") != run:
+        return fact("done_review", False, "the done review is from an earlier run: review the head again in this one")
     reviewed, verdict = dr["head"], dr.get("verdict")
     if dr.get("accepted_by_maintainer"):
         accepted = dr.get("accepted_head") or reviewed
@@ -2704,9 +2706,9 @@ UNCHECKED_RE = re.compile(r"^[\s>*_`#|-]*C(\d+)\b[\s*_`]*[·|:\-–—]+[\s*_`]*
 
 def parse_done_review(text: str) -> tuple[str, bool, list[str]]:
     """(verdict, well-formed, unchecked criteria) from the reviewer's answer."""
-    lines = [ln for ln in text.splitlines() if ln.strip()]
-    last = re.sub(r"[*_`#>]", "", lines[-1]).strip() if lines else ""
-    last = re.sub(r"\s+", " ", last)
+    # a code fence or a markup-only line is no line of the answer: a fenced reply keeps its verdict
+    lines = [t for t in (re.sub(r"\s+", " ", re.sub(r"[*_`#>~]", "", ln)).strip() for ln in text.splitlines()) if t]
+    last = lines[-1] if lines else ""
     m = VERDICT_RE.fullmatch(last)
     verdict = m.group(1).upper() if m else "NOT DONE"
     unchecked = sorted({f"C{n}" for n in UNCHECKED_RE.findall(text)}, key=lambda c: int(c[1:]))
@@ -2727,7 +2729,7 @@ def done_review_rounds(repo: str, num: int, run: int | None = None) -> int | Non
     dr = load_evidence(repo, num).get("done_review")
     if not isinstance(dr, dict) or not isinstance(dr.get("rounds"), int):
         return None
-    if run is not None and dr.get("run") is not None and dr["run"] != run:
+    if run is not None and dr.get("run") != run:
         return None
     return dr["rounds"]
 
@@ -2737,7 +2739,8 @@ def cmd_done_review(a) -> int:
     if not re.fullmatch(r"[^/\s]+/[^/\s]+", a.repo):
         print(f"done-review: expected owner/repo, got: {a.repo}", file=sys.stderr)
         return EX_USAGE
-    if not re.fullmatch(r"[0-9a-f]{7,40}", a.head or ""):
+    a.head = (a.head or "").lower()
+    if not re.fullmatch(r"[0-9a-f]{7,40}", a.head):
         print(f"done-review: --head must be the reviewed commit's SHA, got: {a.head}", file=sys.stderr)
         return EX_USAGE
     try:
@@ -2755,12 +2758,7 @@ def cmd_done_review(a) -> int:
         print(f"done-review: PR #{a.pr} is {view.get('state') or 'unreadable'}, not an open PR with a head",
               file=sys.stderr)
         return 4
-    if not head.startswith(a.head):
-        if not a.accepted_by_maintainer:
-            print(f"done-review: the reviewer saw {a.head[:7]}, the PR's head is {head[:7]}: nothing recorded — "
-                  "review the current head", file=sys.stderr)
-            return 5
-    reviewed = head if head.startswith(a.head) else a.head
+    head = head.lower()
     data = load_evidence(a.repo, a.num)
     prev = data.get("done_review") if isinstance(data.get("done_review"), dict) else {}
     run = current_run(a.repo, a.num)
@@ -2768,7 +2766,16 @@ def cmd_done_review(a) -> int:
     rounds = prev.get("rounds") if same and isinstance(prev.get("rounds"), int) else 0
     # the maintainer's acceptance of a verdict already recorded is not a new review
     acceptance_only = a.accepted_by_maintainer and same and (prev.get("head") or "").startswith(a.head)
+    if not head.startswith(a.head) and not acceptance_only:
+        why = ("no done review of it is recorded in this run for this PR" if a.accepted_by_maintainer
+               else "review the current head")
+        print(f"done-review: the reviewer saw {a.head[:7]}, the PR's head is {head[:7]}: nothing recorded — {why}",
+              file=sys.stderr)
+        return 5
+    reviewed = head
     verdict, well_formed, unchecked = parse_done_review(text)
+    if acceptance_only:  # the recorded verdict and gaps stand: the acceptance changes neither
+        verdict, well_formed, unchecked = prev.get("verdict") or verdict, True, list(prev.get("unchecked") or [])
     data["done_review"] = {
         "verdict": verdict, "head": prev.get("head") if acceptance_only else reviewed, "pr": a.pr,
         "unchecked": unchecked, "rounds": rounds if acceptance_only else rounds + 1,

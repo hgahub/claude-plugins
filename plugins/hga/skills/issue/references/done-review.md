@@ -23,6 +23,9 @@ maintainer accepted.
    The issue's acceptance criteria, verbatim:
    <the issue's "Acceptance criteria" section, copied unchanged, numbered as in the issue>
 
+   Deliberately left for later in this PR: <for a deliberately partial PR (step 7's `Ref #<n>`, `--partial`),
+   the PR description's own words on what is left, verbatim; otherwise "nothing">
+
    How to work:
    - Read the change yourself: `gh pr diff <pr> --repo <owner/repo>`, `gh pr view <pr> --repo <owner/repo>`,
      and the files in the checkout. Run read-only commands (tests, the script's --help) if they settle a
@@ -33,14 +36,17 @@ maintainer accepted.
      a gap.
    - "not checked" when you could not check it here (it needs a browser, CI, a person, a running system), with
      what would check it.
+   - "deferred" only for a criterion the "left for later" text above names: this PR does not claim it. Say
+     where the PR says so. Work this PR does claim is judged like any other.
 
    Answer with one line per criterion, in the issue's order:
-   C<i> · met | gap | not checked · <evidence or the gap or what would check it>
+   C<i> · met | gap | not checked | deferred · <evidence or the gap or what would check it or where it is left>
    Then, if any: one line "Could not check: C<i>, …".
    The last line is exactly one of:
    VERDICT: DONE
    VERDICT: NOT DONE
-   NOT DONE only for a concrete gap. A criterion that is only "not checked" does not make it NOT DONE.
+   NOT DONE only for a concrete gap. A criterion that is only "not checked" or "deferred" does not make it
+   NOT DONE.
    ```
 
 3. **Record it:** save the subagent's answer as it came to a scratch file, then
@@ -52,7 +58,8 @@ maintainer accepted.
 
 ## After the verdict
 
-- **DONE:** go on with step 8. Name the "not checked" criteria in the PR's "Review" section and in the report.
+- **DONE:** go on with step 8. Name the "not checked" and "deferred" criteria in the PR's "Review" section and in
+  the report.
 - **NOT DONE:** a fix round for each concrete gap: step 5's gate, commit, push, and step 7's machine check again;
   with a bot provider (standard, high), the bot's round on the new head too — step 8's check needs its clean
   review of the head. Then start a **new** done reviewer on the new head. A verdict for an older head does not
