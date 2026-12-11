@@ -26,12 +26,12 @@ installs the version it reads there) and the `hga` entry of `.claude-plugin/mark
    background server's control socket path then exceeds `SUN_LEN`, and the TUI does not start (codex-cli 0.175.0).
    Start it with `-a on-request -s workspace-write` too, and in a new thread after the Windows sandbox setup: a
    thread started before that setup refused every command without asking ("`sandbox_approval` is false").
-5. Run the live smoke test from the PR's checkout: `python3 smoke-test/run.py --host both` (on Windows
-   `py -3`). It runs a few small real tasks through this checkout's skills headless — a knowledge note, an
+5. Run the live smoke test from the version branch's checkout: `python3 smoke-test/run.py --host both` (on
+   Windows `py -3 smoke-test/run.py --host claude`, and the Codex host on macOS or Linux; see below). It runs a few small real tasks through this checkout's skills headless — a knowledge note, an
    app review of a fixture repository and an intent draft — each in a temporary copy, with a temporary
    knowledge base and configuration and no GitHub token, and checks each without a model. Every task passes;
    a host that is not installed is reported as skipped. Each run appends a line to `smoke-test/results.jsonl`
-   (not committed): attach the lines to the PR. Rough cost on Claude Code: about USD 1.3–2 and 3–4 minutes for the
+   (not committed): keep the lines for the PR's description in step 6. Rough cost on Claude Code: about USD 1.3–2 and 3–4 minutes for the
    three tasks (2026-12-11, the default model: USD 0.27–0.60 for the note, 0.44–0.55 for the app review,
    0.57–0.80 for the intent). On Codex it uses the hga plugin installed in the Codex profile
    (`codex plugin add hga@hga-plugins`), not this checkout's, and a ChatGPT plan's usage instead of a bill. On

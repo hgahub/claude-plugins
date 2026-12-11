@@ -99,6 +99,9 @@ def main(argv: list[str] | None = None) -> int:
 
 def guarded(argv: list[str] | None = None) -> int:
     """A file the host wrote but the check may not read (Codex's Windows sandbox) fails the check with that reason."""
+    for stream in (sys.stdout, sys.stderr):  # the scripts' UTF-8 output, not the console's code page
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     try:
         return main(argv)
     except PermissionError as e:

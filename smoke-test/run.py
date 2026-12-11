@@ -101,7 +101,7 @@ def host_command(host: str, exe: list[str], prompt: str, model: str | None, work
         # no user-level settings (their plugins, hooks and permissions), no MCP servers
         cmd = [*exe, "-p", "--plugin-dir", str(PLUGIN), "--output-format", "json", "--no-session-persistence",
                "--setting-sources", "project,local", "--strict-mcp-config", "--settings", settings, "--permission-mode", "acceptEdits",
-               "--allowedTools", *CLAUDE_TOOLS]
+               "--add-dir", str(kb), "--allowedTools", *CLAUDE_TOOLS]
         if model:
             cmd += ["--model", model]
         # the prompt after `--`: --allowedTools takes the words that follow it
@@ -161,15 +161,18 @@ def run_task(task: dict, host: str, exe: list[str], run: int, model: str | None,
     rec = {"task": task["id"], "skill": task["skill"], "host": host, "model": model, "run": run}
     with scratch(f"hga-smoke-{task['id']}-", base) as tmp:
         work, kb = tmp / "work", tmp / "kb"
-        shutil.copytree(fixtures / task["fixture"], work)
-        if task.get("kb"):
-            shutil.copytree(fixtures / task["kb"], kb)
-        else:
-            kb.mkdir()
-        env = isolated_env(tmp, kb)
-        error = None
-        if task.get("git"):
-            error = git_init(work, env)
+        error, env = None, {}
+        try:  # a setup that fails is this run's failure, never a crash that loses the other runs
+            shutil.copytree(fixtures / task["fixture"], work)
+            if task.get("kb"):
+                shutil.copytree(fixtures / task["kb"], kb)
+            else:
+                kb.mkdir()
+            env = isolated_env(tmp, kb)
+            if task.get("git"):
+                error = git_init(work, env)
+        except OSError as e:
+            error = f"setup failed: {e}"
         out = err = ""
         if error is None:
             limit = task.get("timeout") or timeout
@@ -185,10 +188,10 @@ def run_task(task: dict, host: str, exe: list[str], run: int, model: str | None,
         tokens, cost = usage_of(host, out)
         check_out = ""
         if error is None:
-            words = [w.format(python=sys.executable, plugin=str(PLUGIN), checks=str(HERE / "checks.py"), kb=str(kb))
-                     for w in task["check"]]
+            words = fill(task["check"], kb)
             try:
-                c = subprocess.run(words, cwd=work, env=env, capture_output=True, text=True, encoding="utf-8",
+                c = subprocess.run(words, cwd=work, env={**env, "PYTHONIOENCODING": "utf-8"}, capture_output=True,
+                                   text=True, encoding="utf-8",
                                    errors="replace", timeout=300, stdin=subprocess.DEVNULL)
                 check_out = tail(c.stdout, c.stderr)
                 if c.returncode != 0:
@@ -253,7 +256,7 @@ def scratch(prefix: str, base: Path | None = None):
 
 def run_host(cmd: list[str], cwd: Path, env: dict, timeout: int, tmp: Path) -> tuple[int | None, str, str]:
     """(exit code, or None on a timeout; stdout; stderr). The output goes to files, not pipes, and a timeout kills
-    the host's whole process tree: a grandchild that keeps a pipe open (an npm shim's node, a running tool) can
+    the host's whole process tree (and, on POSIX, so does a normal exit): a grandchild that keeps a pipe open (an npm shim's node, a running tool) can
     neither hang the runner nor write on in a folder being removed."""
     outf, errf = tmp / "host.out", tmp / "host.err"
     group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
@@ -262,6 +265,8 @@ def run_host(cmd: list[str], cwd: Path, env: dict, timeout: int, tmp: Path) -> t
         proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=o, stderr=e, stdin=subprocess.DEVNULL, **group)
         try:
             code = proc.wait(timeout=timeout)
+            if os.name != "nt":  # what the host left running in the background goes too (its group outlives it)
+                kill_tree(proc)
         except subprocess.TimeoutExpired:
             kill_tree(proc)
             code = None
@@ -284,11 +289,28 @@ def kill_tree(proc: subprocess.Popen) -> None:
         proc.kill()
 
 
+PLACEHOLDERS = ("python", "plugin", "checks", "kb")
+
+
+def fill(words: list[str], kb: Path) -> list[str]:
+    """The check's words with the known `{name}`s filled in; any other brace stays as written."""
+    values = {"python": sys.executable, "plugin": str(PLUGIN), "checks": str(HERE / "checks.py"), "kb": str(kb)}
+    out = []
+    for w in words:
+        for k in PLACEHOLDERS:
+            w = w.replace("{" + k + "}", values[k])
+        out.append(w)
+    return out
+
+
 def git_init(work: Path, env: dict) -> str | None:
     g = ["git", "-c", "user.name=hga smoke test", "-c", "user.email=smoke@example.invalid",
          "-c", "commit.gpgsign=false"]
     for cmd in (["git", "init", "-q"], ["git", "add", "-A"], [*g, "commit", "-q", "-m", "fixture"]):
-        p = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True)
+        try:
+            p = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True)
+        except OSError as e:
+            return f"git setup failed: {e}"
         if p.returncode != 0:
             return f"git setup failed: {' '.join(cmd[:3])}: {p.stderr.strip()}"
     return None
@@ -349,7 +371,7 @@ def main(argv: list[str] | None = None, bins: dict | None = None) -> int:
                 continue
             for run in range(1, a.runs + 1):
                 exe = bins.get(host)
-                rec = (run_task(task, host, exe, run, a.model, a.timeout, fixtures, Path(a.scratch)) if exe
+                rec = (run_task(task, host, exe, run, a.model, a.timeout, fixtures, Path(a.scratch).resolve()) if exe
                        else skipped(task, host, a.model, run, f"{host} is not installed (not on PATH)"))
                 failed += rec["status"] == "failed"
                 ran += rec["status"] != "skipped"

@@ -261,6 +261,7 @@ def test_check_intent_and_app_review_fail_without_their_output(checks, tmp_path,
 def test_the_release_steps_name_the_smoke_test():
     text = (REPO / "docs" / "releases.md").read_text(encoding="utf-8")
     assert "smoke-test/run.py --host both" in text and "every task passes" in text.lower()
+    assert "smoke-test/run.py --host claude" in text  # Windows: the Codex column runs on macOS or Linux
 
 
 def test_the_scratch_folder_holds_the_runs_and_is_left_empty(smoke, setup, tmp_path, monkeypatch):
@@ -306,3 +307,53 @@ def test_the_scratch_removal_takes_read_only_files_too(smoke, tmp_path):
     os.chmod(f, stat.S_IREAD)
     smoke.remove(tmp_path / "run")
     assert not (tmp_path / "run").exists()
+
+
+def test_a_check_with_braces_keeps_them_and_fills_only_the_known_names(smoke, setup):
+    args, tasks, results, bins = setup
+    tasks({"id": "t1", "skill": "s", "prompt": "p", "fixture": "app",
+           "check": ["{python}", "-c", "import json, sys; print(json.dumps({})); sys.exit(0 if sys.argv[1].endswith('kb') else 1)", "{kb}"]})
+    assert smoke.main(args, bins=bins) == 0, lines(results)[-1]["error_tail"]
+
+
+def test_a_setup_that_fails_is_a_failed_run_not_a_crash(smoke, setup, monkeypatch):
+    args, tasks, results, bins = setup
+    tasks({"id": "a", "skill": "s", "prompt": "p", "fixture": "app", "check": CHECK_OK, "git": True},
+          {"id": "b", "skill": "s", "prompt": "p", "fixture": "app", "check": CHECK_OK})
+    real = smoke.subprocess.run
+
+    def no_git(cmd, *a, **k):
+        if cmd[0] == "git":
+            raise FileNotFoundError(2, "No such file", "git")
+        return real(cmd, *a, **k)
+    monkeypatch.setattr(smoke.subprocess, "run", no_git)
+    assert smoke.main(args, bins=bins) == 1
+    recs = lines(results)
+    assert [(r["task"], r["status"]) for r in recs] == [("a", "failed"), ("b", "passed")]
+    assert recs[0]["error_tail"].startswith("git setup failed")
+
+
+def test_a_relative_scratch_folder_is_made_absolute(smoke, setup, tmp_path, monkeypatch):
+    args, tasks, results, bins = setup
+    monkeypatch.chdir(tmp_path)
+    seen = tmp_path / "seen.json"
+    monkeypatch.setenv("FAKE_OUT", str(seen))
+    args = [*args[:-1], "rel-scratch"]
+    assert smoke.main(args, bins=bins) == 0
+    env = json.loads(seen.read_text(encoding="utf-8"))["env"]
+    assert Path(env["HGA_KNOWLEDGE_DIR"]).is_absolute() and Path(env["HGA_USER_CONFIG"]).is_absolute()
+
+
+def test_the_claude_host_may_write_the_knowledge_base_beside_its_folder(smoke, tmp_path):
+    cmd = smoke.host_command("claude", ["claude"], "p", None, tmp_path / "work", tmp_path / "kb")
+    assert cmd[cmd.index("--add-dir") + 1] == str(tmp_path / "kb")
+
+
+def test_checks_write_utf8_whatever_the_console(checks, tmp_path, monkeypatch):
+    import io
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(checks.sys, "stdout", out)
+    monkeypatch.setattr(checks, "main", lambda argv=None: print("ő → ű") or 0)
+    assert checks.guarded([]) == 0
+    out.flush()
+    assert out.buffer.getvalue().decode("utf-8") .strip() == "ő → ű"
