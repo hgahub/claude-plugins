@@ -2785,7 +2785,7 @@ def test_an_acceptance_needs_a_recorded_review_of_its_head(hga, ev, tmp_path, mo
     fake_gh(hga, monkeypatch, pr(B))
     assert done_review(hga, tmp_path, "VERDICT: DONE", "--accepted-by-maintainer", head=A) == 5
     assert "done_review" not in hga.load_evidence("acme/web-app", 18)
-    assert "no done review of it is recorded" in capsys.readouterr().err
+    assert "no done review of aaaaaaa is recorded for PR #7" in capsys.readouterr().err
 
 
 def test_an_acceptance_keeps_the_recorded_verdict_and_gaps(hga, ev, tmp_path, monkeypatch):
@@ -2798,11 +2798,30 @@ def test_an_acceptance_keeps_the_recorded_verdict_and_gaps(hga, ev, tmp_path, mo
         "NOT DONE", ["C2"], A, B, 1)
 
 
-def test_a_done_review_from_an_earlier_run_does_not_pass_step8(hga):
+def test_a_done_review_holds_for_its_head_across_runs_and_sessions(hga):
     data = {"done_review": {"verdict": "DONE", "head": A, "pr": 7, "run": 1000}}
-    assert hga.done_review_fact(data, 7, A, 1000)["ok"] is True
-    f = hga.done_review_fact(data, 7, A, 2000)
-    assert f["ok"] is False and "earlier run" in f["detail"]
+    assert hga.done_review_fact(data, 7, A)["ok"] is True
+    assert hga.done_review_fact(data, 7, B)["ok"] is False
+
+
+@pytest.mark.parametrize("tail", ["\nagentId: abc123 (for resuming)\n<usage>total_tokens: 5</usage>\n",
+                                  ".\n", ".\n---\n"])
+def test_done_review_finds_the_verdict_before_trailing_text(hga, tail):
+    assert hga.parse_done_review("C1 · met · x\nVERDICT: DONE" + tail)[:2] == ("DONE", True)
+
+
+def test_done_review_reads_numbered_lines_and_the_could_not_check_line(hga):
+    text = "1. C2 · not checked · browser\n2. C3 · met · x\nCould not check: C2, C5\nVERDICT: DONE"
+    assert hga.parse_done_review(text)[2] == ["C2", "C5"]
+
+
+def test_an_acceptance_of_the_new_head_keeps_the_reviewed_head_and_round(hga, ev, tmp_path, monkeypatch):
+    fake_gh(hga, monkeypatch, pr(A))
+    assert done_review(hga, tmp_path, "C4 · gap · no test\nVERDICT: NOT DONE") == 1
+    fake_gh(hga, monkeypatch, pr(B))
+    assert done_review(hga, tmp_path, "C4 · gap · no test\nVERDICT: NOT DONE", "--accepted-by-maintainer", head=B) == 0
+    rec = ev()["done_review"]
+    assert (rec["head"], rec["accepted_head"], rec["rounds"]) == (A, B, 1)
 
 
 def test_done_review_rounds_skip_a_record_without_a_run(hga, ev):
