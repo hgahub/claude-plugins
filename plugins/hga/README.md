@@ -45,7 +45,7 @@ Entry points for setting up the plugin, starting work and inspecting results. Tr
 | [`/hga:intent [intent]`](skills/intent/SKILL.md) | Interviews (1–3 questions per round) and researches (knowledge base, the default branch, issues, docs) until the picture is complete; an intent.md under `notes/`, with a readiness gate (`intent_check.py`: PASS / WARN / BLOCK) and the author's approval; then the issue and the triage. A small, clear request takes the fast lane instead: no intent.md, a `ready-for-agent` issue in the triage's finalized form with one approval, then `/hga:issue` in the same session |
 | [`/hga:triage [issue]`](skills/triage/SKILL.md) | Vets an issue (five questions), finalizes it for implementation, picks the next one, launches a parallel implementation session |
 | [`/hga:issue <issue>`](skills/issue/SKILL.md) | Claim (Slack or GitHub, read back: the earliest claim wins) → In Progress → worktree → build and test, live test in the browser (with a tester's verdict and fix rounds) → PR → review → In review → cleanup → knowledge base → report, on a verified checklist |
-| [`/hga:dashboard [refresh]`](skills/dashboard/SKILL.md) | A claude.ai Dashboard over the metrics records: lead time, elapsed per section, tokens and an API-price cost estimate per section and model, review rounds, the account's five-hour usage — filterable by repository and period; creates it on first use, refreshes it afterwards |
+| [`/hga:dashboard [refresh]`](skills/dashboard/SKILL.md) | A claude.ai Dashboard over the metrics records: a portfolio across repositories, lead time, elapsed per section, tokens and an API-price cost estimate per section and model, review rounds, the account's five-hour usage — filterable by repository and period; creates it on first use, refreshes it afterwards |
 
 ### Model-invoked
 
@@ -375,6 +375,11 @@ run), `kind=section` (one per run and section) and `kind=model` (one per run, se
 up to their run, models to their section. `--cost` adds `api_cost_usd_est`: the tokens at Anthropic API list
 prices from a small table in the script — an estimate of what they would cost on the API, **not** what a Claude
 subscription costs.
+
+`hga_issue.py metrics --by repo [--cost] [--format text|json|csv]` is the **portfolio**: one line per
+repository and a last `(all)` line — runs, finished, abort rate, median and p90 lead time without pauses,
+median active time, median and total tokens, median review rounds, the share of runs with 2+ rounds (rework
+rate), first and last start date, and the API-price estimate. It takes the same filters.
 
 [`/hga:dashboard`](skills/dashboard/SKILL.md) uploads those rows (CSV) to a claude.ai **Data** artifact (the type was called Dashboard before) as an attached file: tiles,
 lead time per issue by difficulty (without pauses by default — `lead_s` = `wall_s` − `pause_s`, so a machine
