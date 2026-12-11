@@ -34,7 +34,8 @@ codex plugin add hga@hga-plugins
 
 Then ask Codex for the quick setup: "Use hga:init quick." Codex has no slash commands for skills: call one by name
 in plain text ("Use hga:init quick.") or pick it from the `$` skill list (`$hga:init`); `/hga:init` answers
-"Unrecognized command". Claude Code only: `/hga:issue`, `/hga:dashboard`, the panes and the progress band, and
+"Unrecognized command". `hga:init` and `hga:dashboard` start only by their command: name them (`$hga:init`, or
+"Use hga:init quick."); a request such as "set up hga" alone does not pick them. Claude Code only: `/hga:issue`, `/hga:dashboard`, the panes and the progress band, and
 triage's parallel launch (branch D); under Codex they answer in one line with the command to run in Claude Code.
 Details: [Install on Codex](plugins/hga/README.md#install-on-codex) and the [compatibility
 table](plugins/hga/README.md#compatibility).
@@ -51,8 +52,9 @@ and run it on a small issue in your own repository.
 
 Takes GitHub issues from intent and triage to a reviewed pull request, with a shared, evidence-based knowledge base.
 
-The groups below describe each skill's primary role. All eight skills can be invoked by either the user or
-Claude; the grouping does not restrict invocation.
+The groups below describe each skill's primary role. `/hga:init` and `/hga:dashboard` start only by their command:
+Claude does not pick them by itself, and their descriptions stay out of other sessions' context. The other six can
+be invoked by either the user or Claude, and the chain's skills load one another.
 
 #### User-invoked
 

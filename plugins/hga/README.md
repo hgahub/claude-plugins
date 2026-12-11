@@ -42,7 +42,10 @@ Claude; the grouping does not restrict invocation.
 ### User-invoked
 
 Entry points for setting up the plugin, starting work and inspecting results. Triage can also launch
-[`/hga:issue`](skills/issue/SKILL.md) in an implementation session.
+[`/hga:issue`](skills/issue/SKILL.md) in an implementation session. `/hga:init` and `/hga:dashboard` start only by
+their command: Claude does not pick them by itself (`disable-model-invocation`; under Codex,
+`allow_implicit_invocation: false` in their `agents/openai.yaml`), so their descriptions stay out of other sessions'
+context. No other skill loads them.
 
 | Command | What it does |
 |---|---|
@@ -127,7 +130,8 @@ codex plugin add hga@hga-plugins
 
 Then ask Codex for the quick setup: "Use hga:init quick." Codex has no slash commands for skills: call one by name
 in plain text ("Use hga:init quick.") or pick it from the `$` skill list (`$hga:init`); `/hga:init` answers
-"Unrecognized command". The skills are the same files as under Claude Code; their "Hosts" section maps what differs
+"Unrecognized command". `hga:init` and `hga:dashboard` start only by their command: name them (`$hga:init`, or
+"Use hga:init quick."); a request such as "set up hga" alone does not pick them. The skills are the same files as under Claude Code; their "Hosts" section maps what differs
 (script paths, the Windows interpreter, the question tool). The configuration and the knowledge base are the same
 too (`~/.claude/hga/config.json`, `~/.hga/knowledge`), so a machine with both hosts shares them. Update with `codex
 plugin marketplace upgrade hga-plugins`, then `codex plugin add hga@hga-plugins` again. Codex asks its own approval

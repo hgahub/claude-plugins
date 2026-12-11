@@ -97,6 +97,9 @@ Claude stops and asks before these steps, which leave your machine or cannot be 
 
 ## Changing something, or when something is off
 
+`/hga:init` and `/hga:dashboard` start only by their command (under Codex: `$hga:init`, `$hga:dashboard`, or by
+name): asking in your own words, such as "set up hga", does not start them.
+
 - `/hga:init` — change any setting above (language, board, Slack, review provider, limits); it updates this page
   too.
 - `/hga:init check` — checks the prerequisites and the setup, and offers to repair what it finds.

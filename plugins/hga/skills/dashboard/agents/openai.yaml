@@ -1,0 +1,3 @@
+# Codex: start only when asked for by name ($hga:dashboard); never picked implicitly (#152).
+policy:
+  allow_implicit_invocation: false
