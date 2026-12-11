@@ -48,8 +48,8 @@ Subcommands (GitHub calls go through the `gh` CLI; standard library only):
       `verified_complete` (steps 0–11 done or not applicable), `completed_with_exceptions` (one skipped),
       `report_sent` (one still open: a warning on stderr), or null before step 12 is done. The schema is in the
       knowledge base's metrics/README.md.
-  metrics [--repo <owner/repo>] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--format json|csv] [--cost]
-          [--stale-hours 24]
+  metrics [--repo <owner/repo>] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--format json|csv|text] [--cost]
+          [--stale-hours 24] [--by repo]
       Every schema-1 metrics record of the knowledge base as flat rows for charts (records with another
       schema are skipped with a warning): `kind` = `run` (one per run: elapsed, tokens, the account's
       five-hour usage at start and end), `section` (one per run and section: Prepare, Build, Review,
@@ -62,6 +62,13 @@ Subcommands (GitHub calls go through the `gh` CLI; standard library only):
       `effort` and `na_steps` (steps reported not_applicable) on every row of a record.
       stderr gets the counts and the abort rate. --cost adds `api_cost_usd_est` to every row: the tokens at Anthropic API
       list prices (a table in this script), an estimate, not what a Claude subscription costs.
+      --by repo: the portfolio instead of the rows — one line per repository and a last `(all)` line, from the
+      run rows: `runs`, `recorded` (runs with a record), `finished`, `aborted`, `abort_rate` (aborted /
+      (finished + unfinished + aborted), empty without such runs), `median_lead_s` / `p90_lead_s` (lead time
+      without pauses), `median_active_s`, `median_tokens` (per run), `total_tokens`, `median_review_rounds`,
+      `rework_rate` (share of runs with 2 or more review rounds), `first_date`, `last_date`, and with --cost
+      `api_cost_usd_est` (sum). Empty cells and runs without a record never count as zeros. `--format text`
+      prints it as an aligned table (only with --by).
   status <owner/repo> <n>
       The issue's workflow status: on the project board if one is configured, otherwise from labels.
   status-set <owner/repo> <n> {Todo,"In Progress","In Review",Done}
@@ -1658,6 +1665,118 @@ def collect_metrics(kdir: Path, repo: str | None, since: str | None, until: str 
     return rows, warnings
 
 
+PORTFOLIO_COLUMNS = (
+    "repo", "runs", "recorded", "finished", "aborted", "abort_rate", "median_lead_s", "p90_lead_s",
+    "median_active_s", "median_tokens", "total_tokens", "median_review_rounds", "rework_rate",
+    "first_date", "last_date",
+)
+PORTFOLIO_ALL = "(all)"
+
+
+def _num(v) -> float | None:
+    return None if v is None or v == "" or isinstance(v, bool) else float(v)
+
+
+def _quantile(xs: list[float], q: float) -> float | None:
+    """The q-quantile with linear interpolation between the closest ranks, None for no values."""
+    if not xs:
+        return None
+    xs = sorted(xs)
+    pos = (len(xs) - 1) * q
+    lo = int(pos)
+    hi = min(lo + 1, len(xs) - 1)
+    return xs[lo] + (xs[hi] - xs[lo]) * (pos - lo)
+
+
+def portfolio_line(repo: str, runs: list[dict], cost: bool) -> dict:
+    """One repository's (or every repository's) summary over its run rows. Lead, active time and tokens come from
+    runs with a record (not `aborted` / `open`); an empty cell is a gap, not a zero."""
+    rec = [r for r in runs if r["outcome"] not in ("aborted", "open")]
+    n = Counter(r["outcome"] for r in runs)
+    closed = n["finished"] + n["unfinished"] + n["aborted"]
+
+    def vals(key: str) -> list[float]:
+        return [x for x in (_num(r.get(key)) for r in rec) if x is not None]
+
+    def whole(x: float | None) -> int | None:
+        return None if x is None else round(x)
+
+    rounds = vals("review_rounds")
+    tokens = vals("total_tokens")
+    lead = vals("lead_s")
+    dates = sorted(r["date"] for r in runs if r.get("date"))
+    line = {
+        "repo": repo, "runs": len(runs), "recorded": len(rec),
+        "finished": sum(1 for r in rec if r.get("finished") is True), "aborted": n["aborted"],
+        "abort_rate": round(n["aborted"] / closed, 4) if closed else None,
+        "median_lead_s": whole(_quantile(lead, 0.5)), "p90_lead_s": whole(_quantile(lead, 0.9)),
+        "median_active_s": whole(_quantile(vals("active_s"), 0.5)),
+        "median_tokens": whole(_quantile(tokens, 0.5)), "total_tokens": int(sum(tokens)) if tokens else None,
+        "median_review_rounds": _quantile(rounds, 0.5),
+        "rework_rate": round(sum(1 for x in rounds if x >= 2) / len(rounds), 4) if rounds else None,
+        "first_date": dates[0] if dates else None, "last_date": dates[-1] if dates else None,
+    }
+    if cost:
+        c = vals(COST_COLUMN)
+        line[COST_COLUMN] = round(sum(c), 2) if c else None
+    return line
+
+
+def portfolio(rows: list[dict], cost: bool) -> list[dict]:
+    """The portfolio: one line per repository (most runs first, then by name) and a last `(all)` line."""
+    runs = [r for r in rows if r["kind"] == "run"]
+    by: dict[str, list[dict]] = defaultdict(list)
+    for r in runs:
+        by[str(r["repo"] or "").lower()].append(r)
+    lines = [portfolio_line(repo, rs, cost) for repo, rs in sorted(by.items(), key=lambda kv: (-len(kv[1]), kv[0]))]
+    if runs:
+        lines.append(portfolio_line(PORTFOLIO_ALL, runs, cost))
+    return lines
+
+
+def _fmt_duration(s) -> str:
+    if s is None:
+        return "—"
+    m = round(s / 60)
+    return f"{m // 60} h {m % 60:02d} min" if m >= 60 else f"{m} min"
+
+
+def _fmt_tokens(t) -> str:
+    if t is None:
+        return "—"
+    return f"{t / 1e6:.1f}M" if t >= 1e6 else f"{t / 1e3:.0f}K" if t >= 1e3 else str(int(t))
+
+
+def portfolio_text(lines: list[dict], cost: bool) -> str:
+    """The portfolio as an aligned table for a terminal."""
+    def pct(x) -> str:
+        return "—" if x is None else f"{100 * x:.0f}%"
+
+    head = ["repo", "runs", "fin", "abort", "lead p50", "lead p90", "active p50", "tokens p50", "tokens",
+            "rounds p50", "2+ rounds", "from", "to"] + (["cost (API est.)"] if cost else [])
+    body = []
+    for x in lines:
+        cells = [x["repo"], str(x["runs"]), str(x["finished"]), pct(x["abort_rate"]),
+                 _fmt_duration(x["median_lead_s"]), _fmt_duration(x["p90_lead_s"]),
+                 _fmt_duration(x["median_active_s"]), _fmt_tokens(x["median_tokens"]), _fmt_tokens(x["total_tokens"]),
+                 "—" if x["median_review_rounds"] is None else f"{x['median_review_rounds']:g}",
+                 pct(x["rework_rate"]), x["first_date"] or "—", x["last_date"] or "—"]
+        if cost:
+            cells.append("—" if x[COST_COLUMN] is None else f"${x[COST_COLUMN]:,.2f}")
+        body.append(cells)
+    widths = [max(len(r[i]) for r in [head, *body]) for i in range(len(head))]
+
+    def fmt(r: list[str]) -> str:
+        return "  ".join(c.ljust(w) if i == 0 else c.rjust(w) for i, (c, w) in enumerate(zip(r, widths))).rstrip()
+
+    out = [fmt(head), "  ".join("-" * w for w in widths)]
+    for i, r in enumerate(body):
+        if r[0] == PORTFOLIO_ALL and i:
+            out.append("  ".join("-" * w for w in widths))
+        out.append(fmt(r))
+    return "\n".join(out)
+
+
 def cmd_metrics(a) -> int:
     kdir = Path(cfg()["knowledge_dir"])
     if not kdir.is_dir():
@@ -1673,7 +1792,17 @@ def cmd_metrics(a) -> int:
         print(f"note: {summary}", file=sys.stderr)
     if a.cost:
         print(f"note: {COST_NOTE}", file=sys.stderr)
-    columns = list(METRICS_COLUMNS) + ([COST_COLUMN] if a.cost else [])
+    if a.by == "repo":
+        rows = portfolio(rows, a.cost)
+        columns = list(PORTFOLIO_COLUMNS) + ([COST_COLUMN] if a.cost else [])
+        if a.format == "text":
+            print(portfolio_text(rows, a.cost) if rows else "no runs")
+            return 0
+    elif a.format == "text":
+        print("--format text needs --by repo", file=sys.stderr)
+        return 2
+    else:
+        columns = list(METRICS_COLUMNS) + ([COST_COLUMN] if a.cost else [])
     if a.format == "csv":
         w = csv.DictWriter(sys.stdout, fieldnames=columns, lineterminator="\n")
         w.writeheader()
@@ -3264,7 +3393,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--repo", help="owner/repo")
     p.add_argument("--since", help="first start date, YYYY-MM-DD")
     p.add_argument("--until", help="last start date, YYYY-MM-DD (inclusive)")
-    p.add_argument("--format", choices=("json", "csv"), default="json")
+    p.add_argument("--format", choices=("json", "csv", "text"), default="json")
+    p.add_argument("--by", choices=("repo",), help="the portfolio: one summary line per repository and (all)")
     p.add_argument("--cost", action="store_true", help=f"add {COST_COLUMN}: an estimate at API list prices, "
                                                         "not a subscription cost")
     p.add_argument("--stale-hours", type=float, default=STALE_HOURS,

@@ -2544,3 +2544,71 @@ def test_a_malformed_configuration_still_stops_config(hga, tmp_path, capsys):
     hga.CFG = {}
     with pytest.raises(SystemExit, match="not a JSON object"):
         hga.main(["config"])
+
+
+# --- metrics portfolio (--by repo) ---------------------------------------------------------------
+
+
+def portfolio_kb(tmp_path):
+    m = metrics_kb(tmp_path)
+    # a second web-app run with one review round and a shorter lead time, and an aborted run (an old marker)
+    write(m / "acme" / "web-app" / "11-20261006T070000Z.json",
+          a_record(issue=11, started="2026-10-06T09:00:00+02:00", review_rounds=1,
+                   elapsed={"wall_s": 1800, "active_s": 1200, "pause_s": None, "pauses": []}))
+    write(m / "acme" / "web-app" / "12-20261007T070000Z.json",
+          {"schema": 1, "stage": "started", "repo": "acme/web-app", "issue": 12, "verb": "fix",
+           "started_at": "2026-10-07T09:00:00+02:00", "ended_at": None, "finished": False,
+           "recorded_at": "2026-10-07T09:00:00+02:00", "sessions": ["s-12"]})
+    return m
+
+
+def test_metrics_portfolio_by_repo(hga, tmp_path, capsys):
+    portfolio_kb(tmp_path)
+    lines, _ = metrics_out(hga, capsys, "--by", "repo", "--cost")
+    assert [x["repo"] for x in lines] == ["acme/web-app", "acme/api", "(all)"]  # most runs first, then (all)
+    web, api, every = lines
+    assert (web["runs"], web["recorded"], web["finished"], web["aborted"]) == (4, 3, 3, 1)
+    # only the marker and the record from after the markers count: older records have no outcome
+    assert web["abort_rate"] == 1.0
+    # lead without pauses: 4600 (7), 4600 (9), 1800 (11); the marker has none
+    assert web["median_lead_s"] == 4600 and web["p90_lead_s"] == 4600
+    assert web["median_active_s"] == 4000
+    # 9 has no transcript: a gap, not a zero
+    assert web["median_tokens"] == 3_850_000 and web["total_tokens"] == 2 * 3_850_000
+    assert web["median_review_rounds"] == 3 and web["rework_rate"] == pytest.approx(2 / 3, abs=1e-4)
+    assert (web["first_date"], web["last_date"]) == ("2026-10-01", "2026-10-07")
+    assert web["api_cost_usd_est"] == round(2 * 8.9, 2)
+    assert api["abort_rate"] is None  # no run with a marker
+    assert every["runs"] == 5 and every["total_tokens"] == 3 * 3_850_000
+    assert every["api_cost_usd_est"] == round(3 * 8.9, 2)
+    assert "kind" not in web
+
+
+def test_metrics_portfolio_follows_the_filters(hga, tmp_path, capsys):
+    portfolio_kb(tmp_path)
+    lines, _ = metrics_out(hga, capsys, "--by", "repo", "--since", "2026-10-01")
+    assert [x["repo"] for x in lines] == ["acme/web-app", "(all)"]
+    assert "api_cost_usd_est" not in lines[0]
+    lines, _ = metrics_out(hga, capsys, "--by", "repo", "--since", "2030-01-01")
+    assert lines == []
+
+
+def test_metrics_portfolio_as_text_and_csv(hga, tmp_path, capsys):
+    portfolio_kb(tmp_path)
+    assert hga.main(["metrics", "--by", "repo", "--format", "text", "--cost"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].split()[:3] == ["repo", "runs", "fin"]
+    assert out[2].startswith("acme/web-app") and "1 h 17 min" in out[2] and "$17.80" in out[2]
+    assert out[-1].startswith("(all)") and set(out[-2]) <= {"-", " "}
+    assert hga.main(["metrics", "--by", "repo", "--format", "csv"]) == 0
+    csv_out = capsys.readouterr().out.splitlines()
+    assert csv_out[0].startswith("repo,runs,recorded,finished,aborted,abort_rate")
+    assert hga.main(["metrics", "--format", "text"]) == 2  # text is only for the portfolio
+    assert "--by repo" in capsys.readouterr().err
+
+
+def test_quantile(hga):
+    assert hga._quantile([], 0.5) is None
+    assert hga._quantile([3.0], 0.9) == 3.0
+    assert hga._quantile([1.0, 2.0, 3.0, 4.0], 0.5) == 2.5
+    assert hga._quantile([10.0, 0.0, 20.0], 0.9) == pytest.approx(18.0)

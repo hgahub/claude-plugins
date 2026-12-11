@@ -1,6 +1,6 @@
 ---
 name: dashboard
-description: Use when someone wants to see how the hga issue runs went — lead times, elapsed time per section, tokens, an API-price cost estimate, review rounds, risk classes, aborted runs, plan usage — across repositories and over a period. Aggregates the knowledge base's metrics records (written by /hga:issue step 12) with `hga_issue.py metrics`, then creates a claude.ai Data artifact (the type formerly called Dashboard) on first use or refreshes the existing one with the new rows. Triggers include "hga dashboard", "metrics dashboard", "how fast do we solve issues", "how many tokens did the issues take", "refresh the dashboard", "show the issue metrics".
+description: Use when someone wants to see how the hga issue runs went — a portfolio across repositories, lead times, elapsed time per section, tokens, an API-price cost estimate, review rounds, risk classes, aborted runs, plan usage — across repositories and over a period. Aggregates the knowledge base's metrics records (written by /hga:issue step 12) with `hga_issue.py metrics`, then creates a claude.ai Data artifact (the type formerly called Dashboard) on first use or refreshes the existing one with the new rows. Triggers include "hga dashboard", "metrics dashboard", "how fast do we solve issues", "how many tokens did the issues take", "compare the repositories", "portfolio view", "refresh the dashboard", "show the issue metrics".
 user-invocable: true
 argument-hint: "[refresh]"
 ---
@@ -50,6 +50,13 @@ records, models without a price, the cost note, the outcome counts with the abor
 rows: with none, there is nothing to show yet — say that `/hga:issue` writes a run marker once its claim holds
 and the record at the end of step 12, and stop. The file is a few hundred
 bytes per run; above 8 MB (the type's limit) say so and narrow it with `--since`.
+
+Then the portfolio for the chat: `HGA metrics --by repo --cost --format text` — one line per repository and a
+last `(all)` line (runs, finished, abort rate, median and p90 lead time without pauses, median active time,
+median and total tokens, median review rounds, the share of runs with 2+ rounds, first and last start date, the
+API-price estimate). Keep its table for the hand-over (section 7). The page computes the same figures itself
+from the `kind=run` rows (item 2 of section 6), so it follows the period filter; the two must agree for the
+same period.
 
 The rows (one table, the `kind` column tells them apart; the schema of the records behind them is in
 `$K/metrics/README.md`):
@@ -128,10 +135,11 @@ not a writer, say so and ask whether to make a new one (the old link is then rep
 3. The previous file is an asset this skill uploaded and nothing references any more: remove it
    (`Artifact` `action: "delete"`, `url` = the dashboard, `path` = its asset id from the old `/_blob/<id>`).
 4. Leave the page alone, unless the user asked for a change or it lacks a chart or a behavior from section 6
-   (such as the pause toggle; an older version of this skill wrote it): then `get` `files/index.html` (and
+   (such as the pause toggle or the portfolio; an older version of this skill wrote it): then `get` `files/index.html` (and
    `dash/params` if a filter is missing), change only that, and run the type's check. A page that still draws
-   one bar per run in "Lead time per issue" or "Elapsed by section" lacks item 2's dot chart and item 4's
-   weekly bars: rewrite those two charts and the Runs table's section columns (item 9), nothing else.
+   one bar per run in "Lead time per issue" or "Elapsed by section" lacks item 3's dot chart and item 5's
+   weekly bars: rewrite those two charts and the Runs table's section columns (item 10), nothing else. A page
+   without the portfolio (item 2) gets it, with its calc, under the tiles; nothing else changes.
 
 ## 6. The page
 
@@ -163,41 +171,62 @@ From top to bottom:
    total tokens, `api_cost_usd_est` total — labeled "API-price estimate (not the subscription cost)" — and
    median review rounds. The lead-time, time and token
    figures come from runs with a record (`outcome` not `aborted` / `open`).
-2. **Lead time per issue** — a dot chart on a time axis: one dot per run with a record (`outcome` not
+2. **Portfolio** — every repository side by side, so the factory's repositories can be compared. It
+   follows the **period** filter but **not** the repository filter: it always shows every repository in the
+   period, and the selected one is highlighted (the others muted) instead of hidden. Clicking a repository's
+   row sets the repository filter. One `dash.calc` (`portfolio`) over the period's `kind=run` rows gives one
+   line per repository (most runs first) and an `(all)` line, with the same figures and rules as
+   `HGA metrics --by repo` (section 2): runs, finished, abort rate (as in section 2; "—" when the repository
+   has no run with a marker), median and p90 lead time (`lead`, after the pause mode), median tokens per run,
+   total tokens, the API-price estimate, median review rounds and the share of runs with 2 or more rounds
+   (the rework rate), and the last start date. Lead, tokens and rounds come from runs with a record; empty
+   cells are gaps, never zeros. Two parts, sharing one row order:
+   - a **table** with those columns, sortable by every column (the order carries over to the strips), the
+     `(all)` line pinned last; a repository with fewer than 3 runs is marked "few runs", and its p90 shows
+     "—";
+   - three **strips** beside or under it, one row per repository: **lead time**, **tokens per run** and
+     **review rounds** — one dot per run (partly transparent, slightly jittered on the rounds strip), and a
+     tick for the repository's median, with the `(all)` median as a dashed vertical rule across the rows.
+     The dots are colored by repository with one color per repository, the same wherever a repository is
+     colored (item 9 too). The tooltip on a dot: `repo#issue`, start date, the value, and the lead time
+     without pauses, the pauses and the wall time on the lead-time strip. The tooltip on a median tick: the
+     repository, the number of runs and the median. Height: a fixed row height per repository, so it grows
+     with the number of repositories, never with the number of runs.
+3. **Lead time per issue** — a dot chart on a time axis: one dot per run with a record (`outcome` not
    `aborted` / `open`), x = `started_at`, y = the lead time (`lead`), colored by `difficulty` (easy / medium /
    hard / not reported). Its height is fixed, never derived from the number of runs; the dots are partly
    transparent, so overlapping ones stay readable. The tooltip: `repo#issue`, verb, the lead time without
    pauses, the pauses (`pause_s`), the full wall time (`wall_s`), active time (`active_s`), review wait and
    review rounds.
-3. **Solving speed** — per week of `date`: finished runs (bars; a `report_sent` run stacked on top in the
+4. **Solving speed** — per week of `date`: finished runs (bars; a `report_sent` run stacked on top in the
    warning color, so a report over open steps never reads as a closed run), aborted runs (a second, muted bar beside
    them), and the median lead time (line), so the trend shows whether issues get done faster and fewer runs
    die on the way.
-4. **Elapsed by section** — one stacked bar per week (Monday-based, on `date`) over the filtered runs that
+5. **Elapsed by section** — one stacked bar per week (Monday-based, on `date`) over the filtered runs that
    have `kind=section` rows, Prepare → Build → Review → Finish. Each segment is the section's **average per
    run** that week, in its lead time (its own `lead_s` or `wall_s`, after the mode), so the stack's height is
    the week's average lead time (averages, not medians: medians would not add up). Every week from the first
    to the last in the filter has a slot on the axis; an empty week stays empty. A toggle shows each week's
    section shares (100 %) instead. The tooltip per week: the week, the number of runs, and each section's
-   average and share. Fixed height, as in item 2.
-5. **Tokens and estimated cost by section and model** — from the `kind=model` rows over the filtered period:
+   average and share. Fixed height, as in item 3.
+6. **Tokens and estimated cost by section and model** — from the `kind=model` rows over the filtered period:
    one stacked bar per section, stacked by model, with a toggle between tokens (`total_tokens`, or split into
    input / output / cache write / cache read) and `api_cost_usd_est`. The cost view's axis title says "API-price
    estimate, USD".
-6. **Review rounds** — how many runs needed 0, 1, 2, … rounds (a histogram over `review_rounds`), and next to
+7. **Review rounds** — how many runs needed 0, 1, 2, … rounds (a histogram over `review_rounds`), and next to
    it rounds against lead time (one dot per run).
-7. **By risk class** — the filtered `kind=run` rows with a record, grouped by `risk` (low → standard → high, then
+8. **By risk class** — the filtered `kind=run` rows with a record, grouped by `risk` (low → standard → high, then
    "not classified" for an empty cell: older records, or a run where `HGA risk` never ran), one color per class,
    the same wherever the class shows. Per class: the number of runs, the median lead time and active
    time (`active_s`) as paired bars, the median and the spread of `review_rounds`, and the average `na_steps`
    (the gates the class made not applicable). The subtitle says that the class comes from the changed files
    (`HGA risk`), so it shows whether low-risk runs really are cheaper and high-risk ones get more review. A
    class with fewer than 3 runs is shown, but its bars are marked "few runs".
-8. **Five-hour plan usage (account)** — on a time axis, one segment per run from
+9. **Five-hour plan usage (account)** — on a time axis, one segment per run from
    `five_hour_start_at`/`_pct` to `five_hour_end_at`/`_pct`, colored by repository; the subtitle says it is the
    whole account's usage (all sessions, parallel ones included), context for the period, not the issue's cost.
    Runs without both snapshots are left out, and the chart says how many.
-9. **Runs** — a table of the filtered `kind=run` rows (run, repo, issue, start, outcome, lead time, Prepare,
+10. **Runs** — a table of the filtered `kind=run` rows (run, repo, issue, start, outcome, lead time, Prepare,
    Build, Review, Finish, pauses, active, difficulty, risk, n/a steps, rounds, tokens, cost estimate), newest
    first, keyed on `run`; aborted runs stand out. The four section columns are the run's section lead time
    (from its `kind=section` rows, after the mode), `—` when the run has no section row.
@@ -207,7 +236,9 @@ A filter that leaves no rows shows "No runs in this period" in each chart, not a
 ## 7. Hand over
 
 In the configured language, briefly: the link; what it shows (how many runs, repositories, period, the abort
-rate and since when markers exist); that the
+rate and since when markers exist); the portfolio table from section 2 (in a code block), with one sentence on
+what stands out — the slowest or most expensive repository by median, and the one with the most rework —
+only where it has 3 or more runs; that the
 cost is an estimate at API list prices, not the subscription's cost, and the five-hour usage is account-wide
 context; that it is a snapshot as of now, refreshed by `/hga:dashboard refresh` (after new `/hga:issue` runs);
 and that it is private until shared, and whoever can open it can read the attached rows. On a refresh: the
