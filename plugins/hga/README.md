@@ -223,7 +223,10 @@ own login.
 - `/hga:app-review`, in the repository it reviews: `git` (the tracked files and the history), the analyzers that
   are already installed — OSV-Scanner, Gitleaks or Betterleaks, Syft; it installs and downloads none — and the
   repository's own test, build and benchmark commands, each listed first and run only after your approval (they
-  run that repository's code, with your permissions). It never starts the application.
+  run that repository's code, with your permissions). It never starts the application. The analyzer integrations
+  are measured against Gitleaks 8.30.1, Betterleaks 1.10.1, OSV-Scanner 2.7.1 and Syft 1.57.2 (the `analyzers` CI
+  job runs `tests/py/test_app_review_real_tools.py` with these pinned versions); Syft's update check is turned
+  off for the scan.
 - The panes' hooks module (`hooks/register.tsx`, a mod): the triage panel runs
   `skills/issue/scripts/hga_issue.py` with `python3` (or `python`) — `config`, and `next <owner/repo> --json` for
   the repository's ready issues (which calls `gh`); the panes also read and write their state files in

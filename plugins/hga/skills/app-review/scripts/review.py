@@ -708,11 +708,12 @@ SCRIPT_CHECKS = {
 
 # --- analyzers ----------------------------------------------------------------------------------------------
 
-def run_capture(cmd: list[str], cwd: Optional[Path] = None, timeout: int = 900) -> tuple[int, str, str, float]:
+def run_capture(cmd: list[str], cwd: Optional[Path] = None, timeout: int = 900,
+                env: Optional[dict] = None) -> tuple[int, str, str, float]:
     start = time.monotonic()
     try:
         p = subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=timeout)
+                           errors="replace", timeout=timeout, env={**os.environ, **env} if env else None)
         return p.returncode, p.stdout, p.stderr, time.monotonic() - start
     except subprocess.TimeoutExpired:
         return 124, "", f"timed out after {timeout} s", time.monotonic() - start
@@ -726,7 +727,8 @@ def detect_tools(cat: dict) -> dict:
         path = shutil.which(name)
         info = {"installed": bool(path), "purpose": spec["purpose"], "install": spec["install"], "network": spec["network"]}
         if path:
-            code, so, se, _ = run_capture([path, *spec["version_args"]], timeout=30)
+            code, so, se, _ = run_capture([path, *spec["version_args"]], timeout=30,
+                                          env=NO_SYFT_UPDATE_CHECK if name == "syft" else None)
             m = re.search(r"\d+\.\d+\.\d+", so + se)
             info.update(path=path, version=m.group(0) if m else "unknown")
         out[name] = info
@@ -875,6 +877,9 @@ def scan_vulns(ctx: dict, c: dict, tools: dict, cat: dict) -> dict:
                   tool=tool, tool_version=ver)
 
 
+NO_SYFT_UPDATE_CHECK = {"SYFT_CHECK_FOR_APP_UPDATE": "false"}
+
+
 def scan_sbom(ctx: dict, c: dict, tools: dict, cat: dict) -> dict:
     tool = "syft"
     if not tools[tool]["installed"]:
@@ -883,7 +888,8 @@ def scan_sbom(ctx: dict, c: dict, tools: dict, cat: dict) -> dict:
     root = ctx["scan_root"]
     args = ["scan", f"dir:{root}", "-o", "syft-json"] if _major(ver) >= 1 else [f"dir:{root}", "-o", "json"]
     shown = "syft " + ("scan dir:. -o syft-json" if _major(ver) >= 1 else "dir:. -o json")
-    code, so, se, secs = run_capture([tools[tool]["path"], *args])
+    # Measured (#136): Syft 1.57 asks toolbox-data.anchore.io for a newer version on every run unless this is off.
+    code, so, se, secs = run_capture([tools[tool]["path"], *args], env=NO_SYFT_UPDATE_CHECK)
     if code != 0:
         return tool_failed(c, tool, ver, shown, code, se or so)
     try:
