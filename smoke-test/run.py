@@ -16,8 +16,10 @@ CLI is not installed is reported as skipped, not failed.
 Isolation: the host and the check run in the temporary copy (under `--scratch`; on Windows `~/.hga-smoke`, since
 Codex's Windows sandbox refused to write under %TEMP% with codex-cli 0.175.0), with `HGA_KNOWLEDGE_DIR` pointing to a temporary
 knowledge base (the task's `kb` fixture, or an empty folder), `HGA_USER_CONFIG` to a temporary configuration,
-no project configuration, no GitHub token and an empty `gh` configuration folder: the real knowledge base,
-`~/.claude/hga/config.json` and GitHub are never touched. The home folder stays, so the host keeps its sign-in.
+no project configuration, no GitHub token, an empty `gh` configuration folder, and TMP/TEMP/TMPDIR inside the run's
+folder (nothing stays in the system's temp): the real knowledge base, `~/.claude/hga/config.json` and GitHub are
+never touched. The home folder stays, so the host keeps its sign-in. With a Windows .cmd/.bat shim (npm's), an
+argument cmd.exe would re-parse (a line break, a quote, & | < > ^ %) fails the run before the host starts.
 
 A task (`tasks.json`, a list of objects):
   id        unique name
@@ -25,7 +27,8 @@ A task (`tasks.json`, a list of objects):
   prompt    what the host is asked
   fixture   a folder under smoke-test/fixtures/, copied to the run's working folder
   check     the command run in that folder afterwards, as a list of words; exit 0 = passed. `{python}`, `{plugin}`
-            (plugins/hga), `{checks}` (smoke-test/checks.py) and `{kb}` (the run's knowledge base) are filled in
+            (plugins/hga), `{checks}` (smoke-test/checks.py), `{kb}` (the run's knowledge base) and `{fixtures}`
+            (the runner's --fixtures root, absolute) are filled in
   hosts     optional: the hosts it runs on (default both)
   timeout   optional: seconds for the host (default --timeout, 900)
   kb        optional: a folder under smoke-test/fixtures/ to start the knowledge base from
@@ -54,6 +57,8 @@ HOSTS = ("claude", "codex")
 TAIL = 2000  # characters of output kept from a failed run
 TOKEN_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
 CLAUDE_TOOLS = ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "Skill"]
+CLAUDE_SETTINGS = {"enabledPlugins": {"hga@hga-plugins": False}}  # the installed plugin off: this checkout's runs
+CLAUDE_SETTINGS_FILE = "claude-settings.json"
 
 
 def load_tasks(path: Path, fixtures: Path) -> list[dict]:
@@ -95,20 +100,25 @@ def load_tasks(path: Path, fixtures: Path) -> list[dict]:
     return tasks
 
 
-def host_command(host: str, exe: list[str], prompt: str, model: str | None, work: Path, kb: Path) -> list[str]:
+def host_command(host: str, exe: list[str], prompt: str, model: str | None, work: Path, kb: Path,
+                 tmp: Path | None = None) -> list[str]:
+    """The host's command line. `tmp` is the run's folder, as isolated_env prepared it: its temporary folder
+    (TMP/TEMP/TMPDIR) is writable like `kb`, and Claude Code's settings come from its file, so no argument of the
+    runner's own carries a quote a .cmd shim would re-parse (shim_unsafe)."""
+    # the knowledge base and the temporary folder lie beside the working folder: a host writes there only when
+    # they are added (Codex's sandbox; Claude Code's file tools)
+    add = [w for d in (kb, run_temp(tmp) if tmp else None) if d is not None for w in ("--add-dir", str(d))]
     if host == "claude":
-        settings = json.dumps({"enabledPlugins": {"hga@hga-plugins": False}})
+        settings = str(tmp / CLAUDE_SETTINGS_FILE) if tmp else json.dumps(CLAUDE_SETTINGS)
         # no user-level settings (their plugins, hooks and permissions), no MCP servers
         cmd = [*exe, "-p", "--plugin-dir", str(PLUGIN), "--output-format", "json", "--no-session-persistence",
                "--setting-sources", "project,local", "--strict-mcp-config", "--settings", settings, "--permission-mode", "acceptEdits",
-               "--add-dir", str(kb), "--allowedTools", *CLAUDE_TOOLS]
+               *add, "--allowedTools", *CLAUDE_TOOLS]
         if model:
             cmd += ["--model", model]
         # the prompt after `--`: --allowedTools takes the words that follow it
         return [*cmd, "--", prompt]
-    # the knowledge base lies beside the working folder: Codex's sandbox writes there only when it is added
-    cmd = [*exe, "exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-C", str(work),
-           "--add-dir", str(kb)]
+    cmd = [*exe, "exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-C", str(work), *add]
     if model:
         cmd += ["-m", model]
     return [*cmd, prompt]
@@ -141,13 +151,22 @@ def usage_of(host: str, out: str) -> tuple[dict | None, float | None]:
 
 
 def isolated_env(tmp: Path, kb: Path) -> dict:
+    """The run's environment. Its temporary files go to `tmp / "tmp"`, removed with the run: what a skill makes
+    with tempfile.mkdtemp (app-review's work folder without a scratchpad) never stays in the system's temp."""
     env = {k: v for k, v in os.environ.items() if k not in TOKEN_VARS}
     cfg = tmp / "hga-config.json"
     cfg.write_text(json.dumps({"knowledge_dir": str(kb), "language": "en"}), encoding="utf-8")
     (tmp / "gh").mkdir(exist_ok=True)
+    (tmp / CLAUDE_SETTINGS_FILE).write_text(json.dumps(CLAUDE_SETTINGS), encoding="utf-8")
+    temp = run_temp(tmp)
+    temp.mkdir(exist_ok=True)
     env.update(HGA_KNOWLEDGE_DIR=str(kb), HGA_USER_CONFIG=str(cfg), HGA_PROJECT_CONFIG="",
-               GH_CONFIG_DIR=str(tmp / "gh"), GH_PROMPT_DISABLED="1")
+               GH_CONFIG_DIR=str(tmp / "gh"), GH_PROMPT_DISABLED="1", TMP=str(temp), TEMP=str(temp), TMPDIR=str(temp))
     return env
+
+
+def run_temp(tmp: Path) -> Path:
+    return tmp / "tmp"
 
 
 def tail(*texts: str) -> str:
@@ -174,11 +193,13 @@ def run_task(task: dict, host: str, exe: list[str], run: int, model: str | None,
         except OSError as e:
             error = f"setup failed: {e}"
         out = err = ""
+        cmd = host_command(host, exe, task["prompt"], model, work, kb, tmp)
+        if error is None:
+            error = shim_unsafe(exe, cmd[len(exe):])
         if error is None:
             limit = task.get("timeout") or timeout
             try:
-                code, out, err = run_host(host_command(host, exe, task["prompt"], model, work, kb), work, env,
-                                          limit, tmp)
+                code, out, err = run_host(cmd, work, env, limit, tmp)
                 if code is None:
                     error = f"{host} timed out after {limit} s"
                 elif code != 0:
@@ -188,7 +209,7 @@ def run_task(task: dict, host: str, exe: list[str], run: int, model: str | None,
         tokens, cost = usage_of(host, out)
         check_out = ""
         if error is None:
-            words = fill(task["check"], kb)
+            words = fill(task["check"], kb, fixtures)
             try:
                 c = subprocess.run(words, cwd=work, env={**env, "PYTHONIOENCODING": "utf-8"}, capture_output=True,
                                    text=True, encoding="utf-8",
@@ -207,8 +228,9 @@ def run_task(task: dict, host: str, exe: list[str], run: int, model: str | None,
 
 def failure_tail(error: str, check_out: str, err: str, out: str) -> str:
     """What a failed run keeps: the reason first, then the check's output (a failed check) or the host's (a host
-    that failed), each cut to its end so a long host answer never pushes the check's output out."""
-    detail = check_out if error.startswith("check") else tail(err, out)
+    that failed, or a check that did not finish and so said nothing), each cut to its end so a long host answer
+    never pushes the check's output out."""
+    detail = check_out if error.startswith("check") and check_out else tail(err, out)
     return (error + ("\n" + detail[-(TAIL - len(error) - 1):] if detail else ""))[:TAIL]
 
 
@@ -283,6 +305,12 @@ def kill_tree(proc: subprocess.Popen) -> None:
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
     else:
         import signal
+        # After a normal exit (#155, a documented risk by the maintainer's decision): the host led its own group
+        # (start_new_session), and POSIX does not hand out a PID again while a process group of that id still
+        # exists, so while anything the host left is alive, this signal reaches only that group. Once the group is
+        # empty the call fails with ESRCH, swallowed below. What remains is a reused id in the very short window
+        # between the group's last member exiting and this call; a killpg(pgid, 0) probe first would not close
+        # that window, so there is none.
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except OSError:
@@ -293,12 +321,14 @@ def kill_tree(proc: subprocess.Popen) -> None:
         proc.kill()
 
 
-PLACEHOLDERS = ("python", "plugin", "checks", "kb")
+PLACEHOLDERS = ("python", "plugin", "checks", "kb", "fixtures")
 
 
-def fill(words: list[str], kb: Path) -> list[str]:
-    """The check's words with the known `{name}`s filled in; any other brace stays as written."""
-    values = {"python": sys.executable, "plugin": str(PLUGIN), "checks": str(HERE / "checks.py"), "kb": str(kb)}
+def fill(words: list[str], kb: Path, fixtures: Path) -> list[str]:
+    """The check's words with the known `{name}`s filled in; any other brace stays as written. `{fixtures}` is the
+    runner's fixtures root, absolute: the check runs in the working folder."""
+    values = {"python": sys.executable, "plugin": str(PLUGIN), "checks": str(HERE / "checks.py"), "kb": str(kb),
+              "fixtures": os.path.abspath(fixtures)}
     out = []
     for w in words:
         for k in PLACEHOLDERS:
@@ -334,9 +364,26 @@ def default_scratch() -> Path:
     return Path.home() / ".hga-smoke" if os.name == "nt" else Path(tempfile.gettempdir())
 
 
-def shim_unsafe(exe: list[str], prompt: str) -> bool:
-    """A Windows .cmd/.bat shim (npm's) runs through cmd.exe, which re-parses its arguments."""
-    return exe[-1].lower().endswith((".cmd", ".bat")) and any(c in prompt for c in "&|<>^%")
+SHIM_UNSAFE = '&|<>^%\n\r"'
+
+
+def shim_unsafe(exe: list[str], args: list[str]) -> str | None:
+    """Why the host's arguments cannot pass a Windows .cmd/.bat shim (npm's), or None: it runs through cmd.exe,
+    which re-parses them — a line break ends the command, and a quote or & | < > ^ % changes what the host gets.
+    The prompt is the last argument; every other one (the model's name, the paths) is checked too."""
+    if not exe[-1].lower().endswith((".cmd", ".bat")):
+        return None
+    for i, arg in enumerate(args):
+        bad = next((c for c in SHIM_UNSAFE if c in arg), None)
+        if bad is not None:
+            if i == len(args) - 1:
+                where, fix = "the prompt", "rephrase the prompt"
+            elif os.path.isabs(arg):
+                where, fix = f"the path {arg!r}", "move the folder (a run's folders: --scratch)"
+            else:
+                where, fix = f"the argument {arg!r}", "change it (the model's name: --model)"
+            return f"{exe[-1]} runs through cmd.exe, which would rewrite the {bad!r} character in {where}: {fix}"
+    return None
 
 
 def find_host(host: str) -> list[str] | None:
@@ -386,10 +433,6 @@ def main(argv: list[str] | None = None, bins: dict | None = None) -> int:
                 exe = bins.get(host)
                 if not exe:
                     rec = skipped(task, host, a.model, run, f"{host} is not installed (not on PATH)")
-                elif shim_unsafe(exe, task["prompt"]):
-                    rec = {**skipped(task, host, a.model, run, ""), "status": "failed", "passed": False,
-                           "error_tail": f"{exe[-1]} runs through cmd.exe, which would rewrite the prompt's "
-                                         "& | < > ^ % characters: rephrase the prompt"}
                 else:
                     try:
                         rec = run_task(task, host, exe, run, a.model, a.timeout, fixtures, Path(os.path.abspath(a.scratch)))

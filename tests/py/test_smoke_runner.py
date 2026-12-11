@@ -18,6 +18,9 @@ if out:
                                              "files": sorted(os.listdir(".")),
                                              "env": {k: os.environ.get(k) for k in keys}}), encoding="utf-8")
 mode = os.environ.get("FAKE_MODE", "ok")
+if mode == "mkdtemp":  # what app-review does when its host has no scratchpad
+    import tempfile
+    pathlib.Path(os.environ["FAKE_TMP_OUT"]).write_text(tempfile.mkdtemp(prefix="hga-app-review-"), encoding="utf-8")
 if mode == "sleep":
     time.sleep(30)
 if mode == "grandchild":  # a child that keeps the output open, like an npm shim's node
@@ -181,7 +184,9 @@ def test_each_run_is_isolated_from_the_real_knowledge_base_config_and_github(smo
     # the claude command: this checkout's plugin, the installed one off, the prompt last after --
     argv = s["argv"]
     assert argv[argv.index("--plugin-dir") + 1] == str(REPO / "plugins" / "hga")
-    assert json.loads(argv[argv.index("--settings") + 1]) == {"enabledPlugins": {"hga@hga-plugins": False}}
+    settings = Path(argv[argv.index("--settings") + 1])  # a file in the run's folder, removed with it
+    assert settings.name == "claude-settings.json" and settings.parent == tmp_root
+    assert smoke.CLAUDE_SETTINGS == {"enabledPlugins": {"hga@hga-plugins": False}}
     assert argv[-2:] == ["--", "do it"] and "-p" in argv
     assert argv[argv.index("--setting-sources") + 1] == "project,local" and "--strict-mcp-config" in argv
 
@@ -388,7 +393,7 @@ def test_a_cmd_shim_refuses_a_prompt_cmd_would_rewrite(smoke, setup):
     tasks({"id": "t1", "skill": "s", "prompt": "a & b", "fixture": "app", "check": CHECK_OK})
     assert smoke.main(args, bins={"claude": ["C:/npm/claude.cmd"]}) == 1
     assert "cmd.exe" in lines(results)[0]["error_tail"]
-    assert not smoke.shim_unsafe(["/usr/bin/claude"], "a & b") and not smoke.shim_unsafe(["claude.cmd"], "plain")
+    assert not smoke.shim_unsafe(["/usr/bin/claude"], ["a & b"]) and not smoke.shim_unsafe(["claude.cmd"], ["plain"])
 
 
 def test_the_fixture_commit_ignores_the_users_git_configuration(smoke, setup, tmp_path, monkeypatch):
@@ -417,3 +422,112 @@ def test_check_knowledge_note_counts_only_notes_the_fixture_lacks(checks, tmp_pa
     assert checks.main(["knowledge-note", "--contains", "todo.json", "--fixture", "fx"]) == 1
     (kb / "notes" / "new.md").write_text(note, encoding="utf-8")
     assert checks.main(["knowledge-note", "--contains", "todo.json", "--fixture", "fx"]) == 0
+
+
+# --- #155: five small gaps of the runner -------------------------------------------------------------------------
+
+def test_a_host_that_makes_a_temp_folder_leaves_nothing_in_the_systems_temp(smoke, setup, tmp_path, monkeypatch):
+    """App-review without a scratchpad uses tempfile.mkdtemp: it lands under the run's folder, removed with it."""
+    args, tasks, results, bins = setup
+    system_temp = tmp_path / "system-temp"
+    system_temp.mkdir()
+    for k in ("TMP", "TEMP", "TMPDIR"):
+        monkeypatch.setenv(k, str(system_temp))
+    made = tmp_path / "made.txt"
+    monkeypatch.setenv("FAKE_MODE", "mkdtemp")
+    monkeypatch.setenv("FAKE_TMP_OUT", str(made))
+    assert smoke.main(args, bins=bins) == 0, lines(results)[-1]["error_tail"]
+    assert list(system_temp.glob("hga-app-review-*")) == []
+    folder = Path(made.read_text(encoding="utf-8"))
+    assert folder.name.startswith("hga-app-review-") and folder.parent.name == "tmp"
+    assert folder.parents[2] == tmp_path / "scratch" and not folder.exists()
+
+
+@pytest.mark.parametrize("host", ["claude", "codex"])
+def test_both_hosts_may_write_the_runs_temp_folder(smoke, tmp_path, host):
+    env = smoke.isolated_env(tmp_path, tmp_path / "kb")
+    assert env["TMP"] == env["TEMP"] == env["TMPDIR"] == str(tmp_path / "tmp") and (tmp_path / "tmp").is_dir()
+    cmd = smoke.host_command(host, [host], "p", None, tmp_path / "work", tmp_path / "kb", tmp_path)
+    dirs = [cmd[i + 1] for i, w in enumerate(cmd) if w == "--add-dir"]
+    assert dirs == [str(tmp_path / "kb"), str(tmp_path / "tmp")]
+
+
+@pytest.mark.parametrize("host", ["claude", "codex"])
+def test_a_plain_run_passes_a_cmd_shim(smoke, tmp_path, host):
+    """The runner's own arguments carry nothing cmd.exe re-parses: only a task's or the user's words can."""
+    smoke.isolated_env(tmp_path, tmp_path / "kb")
+    cmd = smoke.host_command(host, ["C:/npm/x.cmd"], "do it", "sonnet", tmp_path / "work", tmp_path / "kb", tmp_path)
+    assert smoke.shim_unsafe(["C:/npm/x.cmd"], cmd[1:]) is None
+    if host == "claude":
+        settings = Path(cmd[cmd.index("--settings") + 1])
+        assert json.loads(settings.read_text(encoding="utf-8")) == smoke.CLAUDE_SETTINGS
+
+
+def test_the_knowledge_note_check_reads_the_runners_own_fixtures(smoke, setup, tmp_path):
+    """A note the run's --fixtures root already had is not new, wherever that root is."""
+    args, tasks, results, bins = setup
+    notes = tmp_path / "fixtures" / "kb" / "notes"
+    notes.mkdir(parents=True)
+    (notes / "old.md").write_text('---\ntitle: "x"\nverified_at: "2026-12-11"\nstatus: verified\n---\n\n`todo.json`\n',
+                                  encoding="utf-8")
+    tasks({"id": "t1", "skill": "knowledge", "prompt": "p", "fixture": "app", "kb": "kb",
+           "check": ["{python}", "{checks}", "knowledge-note", "--contains", "todo.json", "--fixture", "kb",
+                     "--fixtures", "{fixtures}"]})
+    assert smoke.main(args, bins=bins) == 1
+    assert "no new note" in lines(results)[-1]["error_tail"]
+
+
+def test_the_release_knowledge_task_passes_the_runners_fixtures(smoke):
+    task = next(t for t in smoke.load_tasks(SMOKE / "tasks.json", SMOKE / "fixtures") if t["id"] == "knowledge-note")
+    words = task["check"]
+    assert words[words.index("--fixtures") + 1] == "{fixtures}"
+    filled = smoke.fill(words, Path("kb"), Path("fx"))
+    assert filled[words.index("--fixtures") + 1] == smoke.os.path.abspath("fx")
+
+
+def test_a_knowledge_fixture_that_does_not_exist_fails_the_check_with_its_reason(checks, tmp_path, monkeypatch, capsys):
+    kb = tmp_path / "kb"
+    (kb / "notes").mkdir(parents=True)
+    monkeypatch.setenv("HGA_KNOWLEDGE_DIR", str(kb))
+    assert checks.main(["knowledge-note", "--contains", "x", "--fixture", "nope", "--fixtures", str(tmp_path)]) == 1
+    assert "nope" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("prompt, model, char", [
+    ("line one\nline two", None, r"'\n'"),
+    ("a\rb", None, r"'\r'"),
+    ('say "hi"', None, "'\"'"),
+    ("plain", "sonnet&x", "'&'"),
+    ("plain", 'son"net', "'\"'"),
+])
+def test_a_cmd_shim_refuses_any_argument_cmd_would_rewrite(smoke, setup, prompt, model, char):
+    args, tasks, results, bins = setup
+    tasks({"id": "t1", "skill": "s", "prompt": prompt, "fixture": "app", "check": CHECK_OK})
+    extra = ["--model", model] if model else []
+    assert smoke.main([*args, *extra], bins={"claude": ["C:/npm/claude.cmd"]}) == 1
+    r = lines(results)[0]
+    assert r["status"] == "failed" and "cmd.exe" in r["error_tail"] and char in r["error_tail"]
+    assert ("prompt" in r["error_tail"]) == (model is None)
+
+
+def test_a_check_that_does_not_finish_keeps_the_hosts_output(smoke, setup, monkeypatch):
+    args, tasks, results, bins = setup
+    real = smoke.subprocess.run
+
+    def stuck(cmd, *a, **k):
+        if cmd and cmd[0] == sys.executable:  # the check; git and taskkill go through
+            raise smoke.subprocess.TimeoutExpired(cmd, 300)
+        return real(cmd, *a, **k)
+    monkeypatch.setattr(smoke.subprocess, "run", stuck)
+    assert smoke.main(args, bins=bins) == 1
+    t = lines(results)[-1]["error_tail"]
+    assert t.startswith("check did not finish") and t.splitlines()[-1] == "done"
+    assert smoke.failure_tail("check did not finish: timed out", "", "host err", "HOST OUTPUT").endswith(
+        "host err\nHOST OUTPUT")
+
+
+def test_a_cmd_shim_refusal_says_what_to_change(smoke, tmp_path):
+    exe = ["C:/npm/claude.cmd"]
+    assert smoke.shim_unsafe(exe, ["-m", "a&b", "p"]).endswith("change it (the model's name: --model)")
+    assert "--scratch" in smoke.shim_unsafe(exe, [str(tmp_path / "R&D"), "p"])
+    assert smoke.shim_unsafe(exe, ["x", "a|b"]).endswith("rephrase the prompt")

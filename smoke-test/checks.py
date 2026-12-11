@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """The smoke test's model-free checks (#142), run by run.py in a task's working folder. Exit 0 = passed.
 
-    python3 checks.py knowledge-note --contains <word> [--fixture <kb fixture>]
+    python3 checks.py knowledge-note --contains <word> [--fixture <kb fixture>] [--fixtures <root>]
                                                          a new note under the knowledge base's notes/ (one the
-                                                         fixture lacks) names the word; validate_kb.py: 0 errors
+                                                         fixture lacks; the fixture under <root>, run.py's
+                                                         --fixtures) names the word; validate_kb.py: 0 errors
     python3 checks.py app-review                         .hga/app-review/ holds a report (JSON + HTML) that the
                                                          engine's `validate` accepts
     python3 checks.py intent <file>                      intent_check.py says PASS
@@ -33,12 +34,19 @@ def show(p: subprocess.CompletedProcess) -> None:
     sys.stderr.write(p.stderr)
 
 
-def knowledge_note(word: str, fixture: str | None = None) -> int:
+def knowledge_note(word: str, fixture: str | None = None, root: Path | None = None) -> int:
+    """`root` is the runner's fixtures root (run.py's --fixtures); FIXTURES when not given."""
     kb = os.environ.get("HGA_KNOWLEDGE_DIR")
     if not kb or not Path(kb).is_dir():
         print("knowledge-note: HGA_KNOWLEDGE_DIR is not a folder")
         return 1
-    before = ({p.name for p in (FIXTURES / fixture / "notes").glob("*.md")} if fixture else set())
+    before = set()
+    if fixture:
+        start = (root or FIXTURES) / fixture
+        if not start.is_dir():  # an empty "before" would count the fixture's own notes as new
+            print(f"knowledge-note: the fixture {fixture!r} is not a folder under {root or FIXTURES}")
+            return 1
+        before = {p.name for p in (start / "notes").glob("*.md")}
     notes = [p for p in (Path(kb) / "notes").glob("*.md") if p.name.lower() != "readme.md" and p.name not in before]
     hits = [p for p in notes if word.lower() in p.read_text(encoding="utf-8-sig", errors="replace").lower()]
     if not hits:
@@ -90,12 +98,13 @@ def main(argv: list[str] | None = None) -> int:
     k = sub.add_parser("knowledge-note")
     k.add_argument("--contains", required=True)
     k.add_argument("--fixture", help="the knowledge base fixture the run started from: only notes it lacks count")
+    k.add_argument("--fixtures", help="the fixtures root the runner used (run.py --fixtures; default smoke-test/fixtures)")
     sub.add_parser("app-review")
     i = sub.add_parser("intent")
     i.add_argument("file")
     a = ap.parse_args(argv)
     if a.cmd == "knowledge-note":
-        return knowledge_note(a.contains, a.fixture)
+        return knowledge_note(a.contains, a.fixture, Path(a.fixtures) if a.fixtures else None)
     if a.cmd == "app-review":
         return app_review()
     return intent(a.file)
