@@ -26,7 +26,20 @@ installs the version it reads there) and the `hga` entry of `.claude-plugin/mark
    background server's control socket path then exceeds `SUN_LEN`, and the TUI does not start (codex-cli 0.175.0).
    Start it with `-a on-request -s workspace-write` too, and in a new thread after the Windows sandbox setup: a
    thread started before that setup refused every command without asking ("`sandbox_approval` is false").
-5. Commit, push and open a PR. Wait for CI, then merge. Do not tag the feature branch: squash and rebase
+5. Run the live smoke test from the version branch's checkout: `python3 smoke-test/run.py --host both` (on
+   Windows `py -3 smoke-test/run.py --host claude`, and the Codex host on macOS or Linux; see below). It runs a few small real tasks through this checkout's skills headless — a knowledge note, an
+   app review of a fixture repository and an intent draft — each in a temporary copy, with a temporary
+   knowledge base and configuration and no GitHub token, and checks each without a model. Every task passes;
+   a host that is not installed is reported as skipped. Each run appends a line to `smoke-test/results.jsonl`
+   (not committed): keep the lines for the PR's description in step 6. Rough cost on Claude Code: about USD 1.3–2 and 3–4 minutes for the
+   three tasks (2026-12-11, the default model: USD 0.27–0.60 for the note, 0.44–0.55 for the app review,
+   0.57–0.80 for the intent). On Codex it uses the hga plugin installed in the Codex profile
+   (`codex plugin add hga@hga-plugins`), not this checkout's — its row checks the version branch only
+   after the marketplace is added from it (as in step 4) — and a ChatGPT plan's usage instead of a bill. On
+   Windows the Codex column cannot be checked yet: with codex-cli 0.175.0 the files its sandbox writes are not
+   readable to the check (`Permission denied`), and its temporary folders cannot be removed afterwards (the runner
+   names them; remove them by hand from an elevated shell). Run the Codex host on macOS or Linux.
+6. Commit, push and open a PR. Wait for CI, then merge. Do not tag the feature branch: squash and rebase
    merges can change its commit SHA.
 
 Use `python3 scripts/version.py` to check consistency without modifying files. CI runs this check alongside

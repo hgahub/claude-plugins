@@ -1,0 +1,27 @@
+[
+  {
+    "id": "knowledge-note",
+    "skill": "knowledge",
+    "prompt": "Use the hga:knowledge skill to write down this verified finding as a note about the application tiny-app: tiny-app keeps its items in todo.json in the current folder (verified today by reading todo.py, its STORE constant). Knowledge base only, no GitHub: do not commit, push or pull, and do not run git in the knowledge base. Do not ask questions; finish without waiting for input.",
+    "fixture": "tiny-app",
+    "kb": "kb-minimal",
+    "check": ["{python}", "{checks}", "knowledge-note", "--contains", "todo.json", "--fixture", "kb-minimal"]
+  },
+  {
+    "id": "app-review",
+    "skill": "app-review",
+    "prompt": "Use the hga:app-review skill on the current folder, in English. Do not ask questions: the answer to running the repository's own commands is no, and the answer to the web search is no (skip it). Write the report as the skill does, into .hga/app-review/. No GitHub, no other skill.",
+    "fixture": "tiny-app",
+    "git": true,
+    "timeout": 1200,
+    "check": ["{python}", "{checks}", "app-review"]
+  },
+  {
+    "id": "intent-draft",
+    "skill": "intent",
+    "prompt": "Use the hga:intent skill to draft an intent for this change to tiny-app (the application in the current folder): add a `done N` command that marks item number N as done, and show done items as `[x]` in `list`. The maintainer's answers, so do not ask questions: the problem is that finished items cannot be told apart from open ones; the outcome is that `list` shows which items are done; it affects only the command-line user; nothing is out of scope but undoing a done mark; keep the standard library only and the todo.json format readable by the current version. Write the intent to ./intent.md in the current folder, not into the knowledge base. Do not create an issue, and do not run hga:new-issue or hga:triage. Knowledge base only, no GitHub.",
+    "fixture": "tiny-app",
+    "git": true,
+    "check": ["{python}", "{checks}", "intent", "intent.md"]
+  }
+]
