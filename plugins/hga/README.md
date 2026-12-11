@@ -51,7 +51,7 @@ Entry points for setting up the plugin, starting work and inspecting results. Tr
 | [`/hga:triage [issue]`](skills/triage/SKILL.md) | Vets an issue (five questions), finalizes it for implementation, picks the next one, launches a parallel implementation session |
 | [`/hga:issue <issue>`](skills/issue/SKILL.md) | Claim (Slack or GitHub, read back: the earliest claim wins) → In Progress → worktree → build and test, live test in the browser (with a tester's verdict and fix rounds) → PR → review → In review → cleanup → knowledge base → report, on a verified checklist |
 | [`/hga:app-review [path] [--language en\|hu]`](skills/app-review/SKILL.md) | Reviews a checkout of your own application on eleven dimensions (architecture, security, functionality, hidden functions, competitors, performance, reliability, privacy, support, hidden costs, exit) from a catalog of yes/no checks: a scan of the tracked files and git history, the installed analyzers (OSV-Scanner, Gitleaks or Betterleaks, Syft — it installs none), the repository's own test, build and benchmark commands after your approval (the app is never started), and a web search for alternatives after you approve the phrase. Writes an interactive HTML and a JSON report into the repository's `.hga/app-review/` (nothing else), with a level per dimension and no overall score, fix suggestions, the comparison with the previous report, and a handoff of the critical findings to `/hga:intent`. Needs no hga setup; runs under Codex too |
-| [`/hga:dashboard [refresh]`](skills/dashboard/SKILL.md) | A claude.ai Dashboard over the metrics records: lead time, elapsed per section, tokens and an API-price cost estimate per section and model, review rounds, the account's five-hour usage — filterable by repository and period; creates it on first use, refreshes it afterwards |
+| [`/hga:dashboard [refresh]`](skills/dashboard/SKILL.md) | A claude.ai Dashboard over the metrics records: a portfolio across repositories, lead time, elapsed per section, tokens and an API-price cost estimate per section and model, review rounds, the account's five-hour usage — filterable by repository and period; creates it on first use, refreshes it afterwards |
 
 ### Model-invoked
 
@@ -153,7 +153,7 @@ instead. **not available**: the feature does not run there. **not tested**: nobo
 | [`/hga:triage`](skills/triage/SKILL.md) branches A–C | works | works | not tested | works — branches A and B measured, C not tested |
 | [`/hga:issue`](skills/issue/SKILL.md) | works | works | not tested | not available — answers with the Claude Code command |
 | [`/hga:knowledge`](skills/knowledge/SKILL.md) | works | works | not tested | works |
-| [`/hga:app-review`](skills/app-review/SKILL.md) | not tested — `claude -p` did not start (expired login) | works | not tested | not tested — installs from the branch and lists the skill; the run is not measured yet |
+| [`/hga:app-review`](skills/app-review/SKILL.md) | not tested — `claude -p` did not start (expired login) | works | not tested | works — analyzers not installed, so their checks are not assessed |
 | [Panes and progress band](#the-panes) (`/hga:issue` needs their hooks module) | not tested — the `mcp__hga__*` tools load, the display was not checked | works | not tested — the `mcp__hga__*` tools load, the display was not checked | not available — the skills go on without them |
 | `/hga:triage` parallel launch (branch D) | degraded — no session tools: prints the prompt to start the implementation by hand | works | not tested | not available — answers with the `/hga:triage launch <issue URL>` command |
 | Live test, built-in browser | not available — the live test uses Claude in Chrome if the session has it | works | not tested | not available — part of `/hga:issue` |
@@ -177,7 +177,11 @@ every knowledge base commit (`kb_commit.py`), because the sandbox does not let G
 `/hga:app-review`, 2026-12-10 on macOS 27, in a desktop app session (the machine's CLI: Claude Code 2.1.327): three runs of the skill's steps from
 its branch on one commit of a trial repository (a text addressed to the agent, a fake key, Makefile test, build and
 benchmark targets), one by the session and two by fresh subagents; no analyzer installed. codex-cli 0.159.3 on
-macOS installed the plugin from the branch into a clean profile and listed it; the signed-in run is not measured.
+macOS installed the plugin from the branch into a clean profile and listed it. codex-cli 0.175.0 on Windows 11, 2026-12-11, in a
+clean Codex profile (`codex --no-daemon -a on-request -s workspace-write`): installed 1.5.0 from the branch without a hooks error and
+ran the skill on `hgahub/hga-demo` (commit `5175956`): approved `uv run pytest` (stopped: pytest not installed in the
+checkout), competitor search, the report in `.hga/app-review/`; `app_review.py validate` under `py -3`: 41 checks,
+0 errors; `git status --porcelain` showed only `?? .hga/`.
 
 ### Versioning and stability
 
@@ -400,6 +404,11 @@ run), `kind=section` (one per run and section) and `kind=model` (one per run, se
 up to their run, models to their section. `--cost` adds `api_cost_usd_est`: the tokens at Anthropic API list
 prices from a small table in the script — an estimate of what they would cost on the API, **not** what a Claude
 subscription costs.
+
+`hga_issue.py metrics --by repo [--cost] [--format text|json|csv]` is the **portfolio**: one line per
+repository and a last `(all)` line — runs, finished, abort rate, median and p90 lead time without pauses,
+median active time, median and total tokens, median review rounds, the share of runs with 2+ rounds (rework
+rate), first and last start date, and the API-price estimate. It takes the same filters.
 
 [`/hga:dashboard`](skills/dashboard/SKILL.md) uploads those rows (CSV) to a claude.ai **Data** artifact (the type was called Dashboard before) as an attached file: tiles,
 lead time per issue by difficulty (without pauses by default — `lead_s` = `wall_s` − `pause_s`, so a machine

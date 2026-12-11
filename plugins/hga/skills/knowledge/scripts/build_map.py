@@ -55,7 +55,7 @@ def build(root: Path) -> dict[str, str]:
     for p in sorted(notes_dir.glob("*.md")) if notes_dir.is_dir() else []:
         if p.name.lower() == "readme.md":
             continue
-        text = p.read_text(encoding="utf-8")
+        text = p.read_text(encoding="utf-8-sig")  # a BOM (PowerShell 5.1, Codex on Windows) reads like none (#124)
         fields, body, _first = split_frontmatter(text)
         fields = fields or {}
         app, num = app_of(p.stem, apps)

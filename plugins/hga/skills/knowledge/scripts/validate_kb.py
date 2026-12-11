@@ -59,7 +59,7 @@ def check(root: Path, today: date) -> tuple[list[str], list[str]]:
     stems = {p.stem for p in all_pages}
     for p in all_pages:
         rel = p.relative_to(root).as_posix()
-        text = p.read_text(encoding="utf-8")
+        text = p.read_text(encoding="utf-8-sig")  # a BOM (PowerShell 5.1, Codex on Windows) reads like none (#124)
         fields, body, first = split_frontmatter(text)
         exempt = p.name.lower() == "readme.md" or p.relative_to(root).parts[0] in EXEMPT_FRONTMATTER_DIRS
         if not exempt:
@@ -103,7 +103,7 @@ def check(root: Path, today: date) -> tuple[list[str], list[str]]:
         secrets(rel, text, errors)
     for p in metrics_records(root):
         rel = p.relative_to(root).as_posix()
-        text = p.read_text(encoding="utf-8")
+        text = p.read_text(encoding="utf-8-sig")  # a BOM (PowerShell 5.1, Codex on Windows) reads like none (#124)
         try:
             data = json.loads(text)
         except json.JSONDecodeError as e:
