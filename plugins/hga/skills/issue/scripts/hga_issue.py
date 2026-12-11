@@ -132,10 +132,22 @@ Subcommands (GitHub calls go through the `gh` CLI; standard library only):
       head is the worktree's HEAD, and it closes the issue — or, with `labels.closing`, --partial or a base other
       than the default branch, its description says `Ref #n` and it does not close it (`labels.closing`: closes
       nothing). 8 (--pr): the PR's head is the step-7 record's or the latest review's, its CI checks finished
-      with success, skipped or neutral (no check at all is allowed and says "no CI", not a pass), and with a bot provider and a standard (not small: the quick track) or
+      with success, skipped or neutral (no check at all is allowed and says "no CI", not a pass), the done review
+      (done-review) judged that head DONE or the maintainer accepted its NOT DONE, and with a bot provider and a standard (not small: the quick track) or
       high class a clean review of the head is recorded (review-wait) — or, with --closed-with, the follow-up issue of the maintainer's
       closing is open and names the PR. 9: the status step 9 sets reads back, and the issue is open. Exit 0 every fact passed,
       1 a fact failed (a failed read too), 64 a usage error.
+  done-review <owner/repo> <n> --pr <n> --head <sha> --file <answer> [--accepted-by-maintainer]
+      Records the fresh-context done review of step 8 (references/done-review.md) in the evidence record:
+      `done_review` = {verdict, head (the reviewed commit, --head, which must be the open PR's current head —
+      else nothing is recorded, exit 5), pr, unchecked (the criteria whose status field says "not checked", as
+      C<i>), rounds (one per review in this run and PR; the maintainer's acceptance of a recorded verdict is no
+      new round), accepted_by_maintainer, accepted_head (the PR head the maintainer accepted; it may be newer
+      than the reviewed one), run, at}. The verdict is the answer's
+      last non-empty line, markdown and spaces aside: exactly `VERDICT: DONE` or `VERDICT: NOT DONE`, case aside;
+      anything else counts as NOT DONE. metrics-record copies `rounds` into the record's `done_review_rounds`.
+      Exit 0 DONE (or a NOT DONE the maintainer accepted), 1 NOT DONE, 4 the PR is unreadable or not open,
+      5 --head is not the PR's head, 64 a usage error.
   deps <owner/repo> <n>
       The issue's native dependencies: what blocks it (prerequisites) and what it blocks. Read-only.
       Exit code 3 if a prerequisite is still open.
@@ -1292,7 +1304,8 @@ def closure(steps: list) -> str | None:
 
 def metrics_record(state: dict, repo: str, num: int, sessions: list[str], end: datetime,
                    difficulty: str | None, review_rounds: int | None, pause_min: float,
-                   risk: str | None = None, size: str | None = None, effort: str | None = None) -> dict:
+                   risk: str | None = None, size: str | None = None, effort: str | None = None,
+                   done_review_rounds: int | None = None) -> dict:
     """The record of one run of the issue (schema 1; see the knowledge base's metrics/README.md)."""
     start = _ms(state.get("startedAt"))
     if start is None:
@@ -1340,6 +1353,7 @@ def metrics_record(state: dict, repo: str, num: int, sessions: list[str], end: d
         "transcripts": {"main": len(main), "subagents": len(subs)},
         "difficulty": difficulty,
         "review_rounds": review_rounds,
+        "done_review_rounds": done_review_rounds,
         "risk": risk,
         "size": size,
         "effort": effort,
@@ -1435,7 +1449,7 @@ def cmd_metrics_record(a) -> int:
     report = steps[12] if len(steps) > 12 and isinstance(steps[12], dict) else {}
     end = parse_ts(a.until) if a.until else _ms(report.get("endedAt")) or datetime.now(local_tz())
     rec = metrics_record(state, a.repo, a.num, sessions, end, a.difficulty, a.review_rounds, a.pause_min, a.risk,
-                         a.size, a.effort)
+                         a.size, a.effort, done_review_rounds(a.repo, a.num, state.get("startedAt")))
     if rec["closure"] == "report_sent":
         still = ", ".join(map(str, open_steps(rec["steps"])))
         print(f"warning: step 12 is done with step(s) {still} still open: closure report_sent", file=sys.stderr)
@@ -1534,7 +1548,7 @@ COST_COLUMN = "api_cost_usd_est"
 METRICS_COLUMNS = (
     "kind", "run", "repo", "issue", "verb", "date", "started_at", "ended_at", "finished", "outcome", "closure",
     "difficulty",
-    "review_rounds", "risk", "size", "effort", "na_steps", "section", "section_index", "model",
+    "review_rounds", "done_review_rounds", "risk", "size", "effort", "na_steps", "section", "section_index", "model",
     "wall_s", "active_s", "review_wait_s", "pause_s", "lead_s",
     "calls", "input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
     "total_tokens",
@@ -1628,6 +1642,7 @@ def metrics_rows(rec: dict, run: str, cost: bool, unpriced: set[str], outcome: s
         else None,
         "difficulty": rec.get("difficulty"),
         "review_rounds": rec.get("review_rounds"),
+        "done_review_rounds": rec.get("done_review_rounds"),  # empty in records before #141
         "risk": rec.get("risk"),
         "size": rec.get("size"),
         "effort": rec.get("effort"),
@@ -2444,6 +2459,7 @@ def load_evidence(repo: str, num: int) -> dict:
         "gates": [g for g in data.get("gates") or [] if isinstance(g, dict)],
         "reviews": [r for r in data.get("reviews") or [] if isinstance(r, dict)],
         "steps": data["steps"] if isinstance(data.get("steps"), dict) else {},
+        **({"done_review": data["done_review"]} if isinstance(data.get("done_review"), dict) else {}),
     }
 
 
@@ -2690,7 +2706,7 @@ def ci_facts(repo: str, head: str) -> list[dict]:
 
 
 def closed_review_fact(repo: str, pr: int, follow_up: int) -> dict:
-    """A bot review closed by the maintainer (step 8.6): its follow-up issue is open and names the PR."""
+    """A bot review closed by the maintainer (step 8, point 5): its follow-up issue is open and names the PR."""
     issue = via_rest(
         lambda: json.loads(gh("issue", "view", str(follow_up), "--repo", repo, "--json", "state,body")),
         lambda: (lambda x: {"state": (x.get("state") or "").upper(), "body": x.get("body") or ""})(
@@ -2714,7 +2730,7 @@ def review_facts(repo: str, num: int, pr: int, data: dict, view: dict, closed_wi
                          + ", ".join(f"{label} ({h[:7]})" for label, h in known) + ": run evidence --step 7 again")
     else:
         unchanged = fact("head_unchanged", False, "no passing step-7 record and no review entry: run evidence --step 7")
-    facts = [unchanged, *ci_facts(repo, head)]
+    facts = [unchanged, *ci_facts(repo, head), done_review_fact(data, pr, head)]
     provider = (cfg()["review"].get("provider") or "local").lower()
     if provider == "local":
         facts.append(fact("bot_review_clean", True, "review.provider local: no bot (the code-review result stays reported)"))
@@ -2737,6 +2753,159 @@ def review_facts(repo: str, num: int, pr: int, data: dict, view: dict, closed_wi
                 for r in data["reviews"])
     facts.append(fact("bot_review_clean", clean, f"{cls} class: {'a' if clean else 'no'} clean {provider} review of {head[:7]}"))
     return facts
+
+
+def done_review_fact(data: dict, pr: int, head: str) -> dict:
+    """Step 8: the fresh-context done review (#141) of this PR judged this head DONE, or the maintainer accepted its
+    NOT DONE for this head. A verdict is about a commit, so it holds for that head whichever run or session recorded
+    it; the run only scopes the round count."""
+    dr = data.get("done_review")
+    if not isinstance(dr, dict) or not dr.get("head"):
+        return fact("done_review", False, "no done review recorded: run HGA done-review")
+    if dr.get("pr") != pr:
+        return fact("done_review", False, f"the done review is for PR #{dr.get('pr')}, not #{pr}")
+    reviewed, verdict = dr["head"], dr.get("verdict")
+    if dr.get("accepted_by_maintainer"):
+        accepted = dr.get("accepted_head") or reviewed
+        if accepted != head:
+            return fact("done_review", False, f"the maintainer's acceptance is for {accepted[:7]}, the head is "
+                                              f"{head[:7]}: a new done review, or their acceptance of this head")
+        seen = "" if reviewed == head else f" (reviewed on {reviewed[:7]})"
+        return fact("done_review", True, f"{verdict} on {head[:7]}{seen}, accepted by the maintainer")
+    if reviewed != head:
+        return fact("done_review", False, f"the done review is for {reviewed[:7]}, the head is {head[:7]}: "
+                                          "review the new head again")
+    if verdict == "DONE":
+        return fact("done_review", True, f"DONE on {head[:7]}")
+    return fact("done_review", False, f"{verdict} on {head[:7]}: a fix round, then the done review again "
+                                      "(or the maintainer accepts it: --accepted-by-maintainer)")
+
+
+# The answer's last line that starts with "verdict" is the verdict: exactly one of these, markdown, spaces and a
+# closing period aside, or NOT DONE. Text a tool adds after it does not hide it; an earlier verdict line never counts.
+VERDICT_RE = re.compile(r"verdict\s*:\s*(done|not done)\s*\.?", re.I)
+# A criterion line whose status field (the one after C<i>) says "not checked"; a table row (`| C2 | not checked |`)
+# too. "not checked" in a met or gap line's evidence does not count.
+UNCHECKED_RE = re.compile(r"^[\s>*_`#|-]*(?:\d+[.)]\s*)?C(\d+)\b[\s*_`]*[·|:\-–—]+[\s*_`]*not\s+checked\b", re.I | re.M)
+
+
+# "Could not check: C2, C5" — only the list right after the colon, not criteria an explanation mentions
+COULD_NOT_RE = re.compile(r"^[\s>*_`#-]*could\s+not\s+check\b[^:\n]*:[\s*_`]*(C\d+(?:\s*(?:,|and)\s*C\d+)*)",
+                          re.I | re.M)
+
+
+def parse_done_review(text: str) -> tuple[str, bool, list[str]]:
+    """(verdict, well-formed, unchecked criteria) from the reviewer's answer."""
+    # a code fence or a markup-only line is no line of the answer: a fenced reply keeps its verdict. A struck-out
+    # line (~~…~~) keeps its tildes, so it is no verdict line.
+    lines = [t for t in (re.sub(r"\s+", " ", re.sub(r"[*_`#>]", "", ln)).strip() for ln in text.splitlines()) if t]
+    last = next((ln for ln in reversed(lines) if re.match(r"verdict\b", ln, re.I)), "")
+    m = VERDICT_RE.fullmatch(last)
+    verdict = m.group(1).upper() if m else "NOT DONE"
+    found = set(UNCHECKED_RE.findall(text))
+    for line in COULD_NOT_RE.findall(text):  # the summary line names them too
+        found.update(re.findall(r"\bC(\d+)\b", line))
+    unchecked = sorted({f"C{n}" for n in found}, key=lambda c: int(c[1:]))
+    return verdict, m is not None, unchecked
+
+
+def current_run(repo: str, num: int) -> int | None:
+    """The run the pane's state file is on (its startedAt, ms): done-review rounds count within one run."""
+    try:
+        v = json.loads(state_file(repo, num).read_text(encoding="utf-8")).get("startedAt")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def done_review_rounds(repo: str, num: int, run: int | None = None) -> int | None:
+    """The done review's rounds in this run (None if it recorded none, or only in another run)."""
+    dr = load_evidence(repo, num).get("done_review")
+    if not isinstance(dr, dict) or not isinstance(dr.get("rounds"), int):
+        return None
+    if run is None or dr.get("run") != run:  # a run nobody can name takes no other run's rounds
+        return None
+    return dr["rounds"]
+
+
+def cmd_done_review(a) -> int:
+    """Records the fresh-context done review's verdict for the head it reviewed (#141)."""
+    if not re.fullmatch(r"[^/\s]+/[^/\s]+", a.repo):
+        print(f"done-review: expected owner/repo, got: {a.repo}", file=sys.stderr)
+        return EX_USAGE
+    a.head = (a.head or "").lower()
+    if not re.fullmatch(r"[0-9a-f]{7,40}", a.head):
+        print(f"done-review: --head must be the reviewed commit's SHA, got: {a.head}", file=sys.stderr)
+        return EX_USAGE
+    try:
+        text = Path(a.file).read_text(encoding="utf-8-sig")
+    except OSError as e:
+        print(f"done-review: cannot read {a.file}: {e}", file=sys.stderr)
+        return EX_USAGE
+    try:
+        view = pr_view(a.repo, a.pr)
+    except (RuntimeError, SystemExit, KeyError, ValueError) as e:
+        print(f"done-review: cannot read PR #{a.pr}: {str(e) or type(e).__name__}", file=sys.stderr)
+        return 4
+    head = view.get("headRefOid") or ""
+    if view.get("state") != "OPEN" or not head:
+        print(f"done-review: PR #{a.pr} is {view.get('state') or 'unreadable'}, not an open PR with a head",
+              file=sys.stderr)
+        return 4
+    head = head.lower()
+    data = load_evidence(a.repo, a.num)
+    prev = data.get("done_review") if isinstance(data.get("done_review"), dict) else {}
+    run = current_run(a.repo, a.num)
+    same = prev.get("pr") == a.pr and (prev.get("run") == run)
+    rounds = prev.get("rounds") if same and isinstance(prev.get("rounds"), int) else 0
+    # The maintainer accepts a verdict already recorded for this PR: no new review, no new round, and the reviewed
+    # head, the verdict and the gaps stay as recorded — an acceptance never makes a commit "reviewed".
+    acceptance_only = bool(a.accepted_by_maintainer)
+    if acceptance_only:
+        seen = prev.get("head") or ""
+        if prev.get("pr") != a.pr or not seen or not seen.startswith(a.head):
+            print(f"done-review: no done review of {a.head[:7]} is recorded for PR #{a.pr}: nothing accepted — "
+                  "record the reviewer's verdict first", file=sys.stderr)
+            return 5
+        was = prev.get("accepted_head") if prev.get("accepted_by_maintainer") else None
+        if was and was != head:  # an acceptance covers the head the maintainer saw, never a later push
+            print(f"done-review: the maintainer accepted it for {was[:7]}, the PR's head is now {head[:7]}: "
+                  "nothing recorded — a new done review of the new head", file=sys.stderr)
+            return 5
+    elif not head.startswith(a.head):
+        print(f"done-review: the reviewer saw {a.head[:7]}, the PR's head is {head[:7]}: nothing recorded — "
+              "review the current head", file=sys.stderr)
+        return 5
+    reviewed = head
+    verdict, well_formed, unchecked = parse_done_review(text)
+    if acceptance_only:  # the review's own run and rounds too: an acceptance moves no round into this run
+        verdict, well_formed, unchecked = prev.get("verdict") or verdict, True, list(prev.get("unchecked") or [])
+        rounds, run = prev.get("rounds") if isinstance(prev.get("rounds"), int) else 0, prev.get("run")
+    elif prev.get("pr") == a.pr and prev.get("head") == head:
+        # The same head again, in any run: a verdict is about a commit. Another verdict for a head already judged
+        # is refused — a second reviewer, or a new run, is no way past a NOT DONE. Only a malformed answer may be
+        # replaced. A retry of the same verdict in the same run is the same round; in a new run it is this run's.
+        if prev.get("well_formed", True) and (verdict, unchecked) != (prev.get("verdict"), prev.get("unchecked")):
+            print(f"done-review: {head[:7]} already has a {prev.get('verdict')} verdict (round {prev.get('rounds')}): "
+                  "nothing recorded — a fix round and a new head, or the maintainer's acceptance", file=sys.stderr)
+            return 5
+        if same:
+            rounds -= 1
+    data["done_review"] = {
+        "verdict": verdict, "head": prev.get("head") if acceptance_only else reviewed, "pr": a.pr,
+        "unchecked": unchecked, "well_formed": well_formed, "rounds": rounds if acceptance_only else rounds + 1,
+        "accepted_by_maintainer": bool(a.accepted_by_maintainer),
+        **({"accepted_head": head} if a.accepted_by_maintainer else {}),
+        "run": run, "at": _stamp(),
+    }
+    path = save_evidence(a.repo, a.num, data)
+    rec = data["done_review"]
+    print(f"Done review: {verdict} · {rec['head'][:7]} · round {rec['rounds']}"
+          + (f" · not checked: {', '.join(unchecked)}" if unchecked else "")
+          + ("" if well_formed else " · malformed last line: counted as NOT DONE")
+          + (f" · accepted by the maintainer for {head[:7]}" if a.accepted_by_maintainer else "")
+          + f" · recorded in {path}")
+    return 0 if verdict == "DONE" or a.accepted_by_maintainer else 1
 
 
 def in_review_facts(repo: str, num: int) -> list[dict]:
@@ -3539,6 +3708,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--pr", type=int)
     p.add_argument("--partial", action="store_true", help="step 7: the PR does only part of the issue (`Ref #n`)")
     p.add_argument("--closed-with", type=int, help="step 8: the maintainer closed the bot review; its follow-up issue")
+    p = sub.add_parser("done-review", help="record the fresh-context done review's verdict for the PR's head (step 8)")
+    p.add_argument("repo")
+    p.add_argument("num", type=int)
+    p.add_argument("--pr", type=int, required=True)
+    p.add_argument("--head", required=True, help="the commit the reviewer was given (its SHA): the PR's head; with --accepted-by-maintainer, the reviewed head on record")
+    p.add_argument("--file", required=True, help="the reviewer's answer; its last line is VERDICT: DONE or NOT DONE")
+    p.add_argument("--accepted-by-maintainer", action="store_true",
+                   help="the maintainer accepts this NOT DONE verdict (their decision, never the worker's)")
     p = sub.add_parser("deps")
     p.add_argument("repo")
     p.add_argument("num", type=int)
@@ -3617,6 +3794,7 @@ def main(argv: list[str] | None = None) -> int:
             "risk": cmd_risk,
             "gate": cmd_gate,
             "evidence": cmd_evidence,
+            "done-review": cmd_done_review,
             "deps": cmd_deps,
             "block": cmd_block,
             "triage-state": cmd_triage_state,

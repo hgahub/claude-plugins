@@ -75,7 +75,7 @@ it" is not evidence.
 | 5 | Build + automated tests | ✅ | every `HGA gate` command's latest run exited 0 on the current HEAD and files, and each of the repository's required ones (`repos.<owner/repo>.gate`) ran | new cases (low: ➖); how many fail on the base and why (high: all); the gate's numbers; `HGA risk --worktree`'s `Risk:` line |
 | 6 | Live test | ✅ ➖ | — | the verdict (`PASSED` / `FAILED` / `NOT VERIFIED`); browser, start path; result per criterion; app stopped, port free — ➖ low |
 | 7 | PR | ✅ | PR open, head = worktree HEAD, closes the issue (or says `Ref #n` where step 7 uses it) | PR URL, head SHA; `closingIssuesReferences` lists the issue (with `labels.closing`: nothing); follow-up issues (7a); high: rollback note |
-| 8 | Review | ✅ | head unchanged, CI green (or no CI at all — reported as "no CI"); with a bot (standard, high; not quick) a clean review of the head, or `--closed-with` | local review result and level; bot rounds and severities, 👍 on the head SHA, or the maintainer's closing + follow-up issue; CI; `HGA risk --pr`'s `Risk:` line |
+| 8 | Review | ✅ | head unchanged, CI green (or no CI at all — reported as "no CI"); a DONE done review of the head (or a NOT DONE the maintainer accepted); with a bot (standard, high; not quick) a clean review of the head, or `--closed-with` | local review result and level; bot rounds and severities, 👍 on the head SHA, or the maintainer's closing + follow-up issue; the done review's verdict, rounds and unchecked criteria; CI; `HGA risk --pr`'s `Risk:` line |
 | 9 | In review | ✅ | step 9's status reads back, issue OPEN | read-back: `Status: In Review · issue: OPEN` |
 | 10 | Cleanup | ✅ | — | `launch.json` as before; worktree + local branch deleted; remote branch kept until merge |
 | 11 | Knowledge | ✅ ➖ | — | the note's path; `validate_kb` 0 errors; commit SHA after push — ➖ low, if nothing new was learned |
@@ -146,6 +146,7 @@ It runs three times:
 | 6 Live test | ➖ | as described | as described | required; **only the maintainer can waive it** |
 | 7 PR | as described | as described | as described | a **rollback** note in "Risk" |
 | 8 Review | **one** local round at `low`; **no bot** | **one** local round at `medium`; **no bot** | as described | local at `high` every round, plus the bot |
+| 8 Done review | **one** round, no repeat | **one** round, no repeat | repeated after each fix round, under the round limit | repeated after each fix round, under the round limit |
 | 11 Knowledge | ➖ if nothing new was learned | ➖ if nothing new was learned | as described | as described |
 
 A ➖ step goes to the pane as `not_applicable` with its `Risk:` line (quick: and its `Size:` line), and the PR
@@ -311,10 +312,21 @@ Read `${CLAUDE_SKILL_DIR}/references/follow-ups.md` when a finding is to become 
 4. **Round limit — closing is the maintainer's decision:** read `${CLAUDE_SKILL_DIR}/references/review-rounds.md`
    when a round ended with findings and the class's review is not a single round (low, quick).
 5. **Closing, if decided:** in the same file.
-6. **Then:** `HGA risk … --pr …` ("Risk class", point 3); a risen track's gates come before step 9 — a quick
-   change that grew past small gets its bot round now.
-7. **Last action:** `HGA evidence <owner/repo> <n> --step 8 --pr <pr>` — the head is the one step 7's record or the
-   last clean bot review saw, CI on it finished success / skipped / neutral, and with a bot (standard, high; not a
+6. **Done review — every class, after the review rounds:** read `${CLAUDE_SKILL_DIR}/references/done-review.md`.
+   A subagent with a fresh context (the Agent tool, not a fork) checks the PR's head against the issue's
+   acceptance criteria, one line per criterion, and ends with `VERDICT: DONE` or `VERDICT: NOT DONE`; save its
+   answer to a scratch file and record it with
+   `HGA done-review <owner/repo> <n> --pr <pr> --head <the SHA you gave it> --file <answer>` (a head that is no
+   longer the PR's is refused: review the current one). NOT DONE → a fix round (step 5's gate, commit, push, step
+   7's machine check; with a bot, its round on the new head — `bot_review_clean` needs it too), then a new done
+   review of the new head; point 4's round limit counts these rounds too, and only the maintainer may accept a NOT
+   DONE (`--accepted-by-maintainer`). Low class and quick track: one done review, no repeat.
+7. **Then:** `HGA risk … --pr …` ("Risk class", point 3); a risen track's gates come before step 9 — a quick
+   change that grew past small gets its bot round now. A fix pushed in that round moves the head: point 6's done
+   review runs again on the new head.
+8. **Last action:** `HGA evidence <owner/repo> <n> --step 8 --pr <pr>` — the head is the one step 7's record or the
+   last clean bot review saw, CI on it finished success / skipped / neutral, the done review judged that head DONE
+   (or the maintainer accepted its NOT DONE), and with a bot (standard, high; not a
    small standard PR) a clean review of the head is recorded; if the maintainer closed the review, add `--closed-with <follow-up issue>` (open,
    naming the PR). After fixes pushed without a bot round (local review, low class, quick track, closed review), run `--step 7`
    again first. The local `code-review` result is not machine-checked: report it.
@@ -362,7 +374,8 @@ the full report on the main one, a short pointer on each other. In `team_languag
 issue comment:
 
 - ✅ Done: #n — PR link (head SHA), CI (`no CI` when step 8's evidence says so — never "passed"), the review's result (local; bot rounds; 👍 or the maintainer's closing with
-  the follow-up), the issue is In Review and open (the merge closes it — or, with `labels.closing`, the maintainer)
+  the follow-up), the done review (verdict, rounds, the criteria it could not check; a NOT DONE the maintainer
+  accepted, with its gaps), the issue is In Review and open (the merge closes it — or, with `labels.closing`, the maintainer)
 - **Fix** in 1–2 lines; **Tests**: new cases, base failure, the gate's numbers; **Live test verdict** with the
   browser and fix rounds
 - **Risk:** the run's class (highest since step 5) and the reason from the `Risk:` line that set it; if it rose,
@@ -382,7 +395,8 @@ issue comment:
 HGA metrics-record <owner/repo> <n> --difficulty medium --review-rounds 2 --risk standard --size small --effort low
 ```
 
-`--review-rounds`: the bot rounds, or the local rounds without a bot (1 for low and quick); `--risk`: the run's class (omit
+`--review-rounds`: the bot rounds, or the local rounds without a bot (1 for low and quick); the done review's rounds
+go in by themselves (`done_review_rounds`, from the evidence record); `--risk`: the run's class (omit
 if `HGA risk` never ran); `--size`: the last `Size:` line's class (omit likewise); `--effort`: step 0's Effort
 (omit if `n/a` or empty); `--session` per extra session. It overwrites step 1's run marker. Commit only that file:
 
