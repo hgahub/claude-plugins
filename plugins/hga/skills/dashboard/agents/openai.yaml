@@ -1,3 +1,4 @@
-# Codex: start only when asked for by name ($hga:dashboard); never picked implicitly (#152).
+# Codex: start only from the user's own `$hga:dashboard` (which answers that it runs only under Claude Code);
+# never picked implicitly (#152).
 policy:
   allow_implicit_invocation: false

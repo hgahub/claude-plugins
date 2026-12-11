@@ -17,8 +17,9 @@ MANUAL_ONLY = {"init", "dashboard"}
 # The chain as it stands: intent loads new-issue, triage and issue; issue loads knowledge; app-review starts intent.
 # The guard must keep finding at least these, or its pattern no longer matches the skills' wording.
 KNOWN_LOADED = {"intent", "new-issue", "triage", "issue", "knowledge"}
-# "load the `hga:issue` skill", "Load `hga:new-issue` with …", "start\n `hga:intent` with …"
-LOAD = re.compile(r"\b(?:[Ll]oad|[Ss]tart)(?:s|ing)?\s+(?:the\s+)?`hga:([a-z-]+)`")
+# "load the `hga:issue` skill", "Load `hga:new-issue` with …", "start\n `hga:intent` with …", with or without the
+# slash. A command given to the user ("run `/hga:init quick`") is not a load: the user starts it.
+LOAD = re.compile(r"\b(?:[Ll]oad|[Ss]tart|[Ii]nvoke)(?:s|ing)?\s+(?:the\s+)?`/?hga:([a-z-]+)`")
 
 
 def skills():
@@ -27,7 +28,7 @@ def skills():
 
 def frontmatter(skill):
     """The top-level `key: value` lines of the skill's frontmatter (enough for flags; no YAML dependency)."""
-    text = (SKILLS / skill / "SKILL.md").read_text(encoding="utf-8")
+    text = (SKILLS / skill / "SKILL.md").read_text(encoding="utf-8-sig")
     assert text.startswith("---\n"), skill
     head = text[4:text.index("\n---\n", 4)]
     pairs = (re.match(r"([a-z-]+):\s*(.*)$", line) for line in head.splitlines())
@@ -40,7 +41,7 @@ def openai_policy(skill):
     if not path.exists():
         return {}
     policy, inside = {}, False
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         if not line[0].isspace():
@@ -69,7 +70,7 @@ def loaded_skills():
     loaded = set()
     for path in SKILLS.rglob("*.md"):
         owner = path.relative_to(SKILLS).parts[0]
-        loaded |= {name for name in LOAD.findall(path.read_text(encoding="utf-8")) if name != owner}
+        loaded |= {name for name in LOAD.findall(path.read_text(encoding="utf-8-sig")) if name != owner}
     return loaded
 
 
@@ -110,6 +111,14 @@ def test_the_guard_fails_when_a_loaded_skill_is_made_manual_only(skill):
 
 def test_no_loaded_skill_is_manual_only():
     assert guard_violations({s for s in skills() if manual_only(s)}) == []
+
+
+@pytest.mark.parametrize("skill", [s for s in skills() if "## Hosts" in (SKILLS / s / "SKILL.md").read_text("utf-8-sig")])
+def test_hosts_sections_forbid_working_around_the_flag(skill):
+    # The Hosts fallback ("otherwise read <root>/skills/<name>/SKILL.md and follow it") must not become the way
+    # around a refused Skill call.
+    body = " ".join((SKILLS / skill / "SKILL.md").read_text(encoding="utf-8-sig").split())
+    assert "`hga:init` and `hga:dashboard` start only by the user's own command" in body, skill
 
 
 @pytest.mark.parametrize("doc", ["README.md", "plugins/hga/README.md", "plugins/hga/skills/init/templates/guide.md"])

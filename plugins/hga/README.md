@@ -36,7 +36,7 @@ The full process, with the 13 steps of `/hga:issue`, the nine stations of `/hga:
 - How healthy is my application, and what should be fixed first? → [`/hga:app-review`](skills/app-review/SKILL.md)
   (no hga setup needed).
 
-The groups below describe each skill's primary role. All eight skills can be invoked by either the user or
+The groups below describe each skill's primary role. Apart from `/hga:init` and `/hga:dashboard` (below), the skills can be invoked by either the user or
 Claude; the grouping does not restrict invocation.
 
 ### User-invoked
@@ -128,10 +128,10 @@ codex plugin marketplace add hgahub/hga-plugins --ref stable
 codex plugin add hga@hga-plugins
 ```
 
-Then ask Codex for the quick setup: "Use hga:init quick." Codex has no slash commands for skills: call one by name
-in plain text ("Use hga:init quick.") or pick it from the `$` skill list (`$hga:init`); `/hga:init` answers
-"Unrecognized command". `hga:init` and `hga:dashboard` start only by their command: name them (`$hga:init`, or
-"Use hga:init quick."); a request such as "set up hga" alone does not pick them. The skills are the same files as under Claude Code; their "Hosts" section maps what differs
+Then start the quick setup from the `$` skill list: `$hga:init quick`. Codex has no slash commands for skills: pick
+one from the `$` list or call it by name in plain text ("Use hga:knowledge to …"); `/hga:init` answers
+"Unrecognized command". `hga:init` starts only by its command: Codex does not pick it by itself, so give it as
+`$hga:init`, not as a request such as "set up hga". The skills are the same files as under Claude Code; their "Hosts" section maps what differs
 (script paths, the Windows interpreter, the question tool). The configuration and the knowledge base are the same
 too (`~/.claude/hga/config.json`, `~/.hga/knowledge`), so a machine with both hosts shares them. Update with `codex
 plugin marketplace upgrade hga-plugins`, then `codex plugin add hga@hga-plugins` again. Codex asks its own approval
