@@ -274,3 +274,29 @@ def test_default_root_reads_a_project_config_with_a_bom(tmp_path, monkeypatch):
     with_bom(proj / ".hga" / "config.json")
     monkeypatch.setenv("HGA_PROJECT_CONFIG", str(proj / ".hga" / "config.json"))
     assert kb_common.default_root() == str(tmp_path / "team-kb")
+
+
+SKILL = Path(__file__).resolve().parents[2] / "plugins" / "hga" / "skills" / "knowledge" / "SKILL.md"
+
+
+def test_the_skill_has_a_tidy_branch_with_its_triggers_order_and_outcomes():
+    # #143: the knowledge skill acts on validate_kb.py's "due for review" warnings on request.
+    text = SKILL.read_text(encoding="utf-8")
+    description = text.split("\n---\n", 1)[0]
+    for trigger in ("tidy the knowledge base", "clean up the knowledge base", "dream"):
+        assert f'"{trigger}' in description, trigger
+    assert "\n## Tidy\n" in text
+    tidy = text.split("\n## Tidy\n", 1)[1].split("\n## ", 1)[0]
+    # the order: pull, the due list, the map, the re-check per page, then one commit through kb_commit.py
+    steps = ["1. **Pull:**", "2. **The due list:** `python3 \"$KB/validate_kb.py\"", "3. **Relatives:** read `map/<app>.md`",
+             "4. **Re-check each page**", "6. **Commit once:**", "7. **Report**"]
+    positions = [tidy.find(s) for s in steps]
+    assert "pull --ff-only" in tidy and "kb_commit.py" in tidy.split("6. **Commit once:**", 1)[1]
+    assert -1 not in positions and positions == sorted(positions), dict(zip(steps, positions))
+    # the four outcomes, the guard for unbuilt work, the exact-duplicate rule and the report
+    for outcome in ("**re-verified**", "**corrected**", "**merged**", "**stale**"):
+        assert outcome in tidy, outcome
+    assert "intent_status" in tidy and "never" in tidy.lower()
+    assert "exact duplicate" in tidy
+    assert "| Page | Outcome | Reason / evidence |" in tidy
+    assert "<app>: tidy" in tidy
