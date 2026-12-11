@@ -1,10 +1,12 @@
 # hga — from GitHub issue to reviewed pull request
 
-One Claude Code plugin with seven skills, three live panes and a progress band. An issue's path:
+One Claude Code plugin with eight skills, three live panes and a progress band. An issue's path:
 **[`/hga:intent`](skills/intent/SKILL.md)** turns a few sentences into an intent.md in the knowledge base, by interviewing and research,
 **[`/hga:new-issue`](skills/new-issue/SKILL.md)** makes an issue from it, **[`/hga:triage`](skills/triage/SKILL.md)** prepares it, **[`/hga:issue`](skills/issue/SKILL.md)** takes it to a
 reviewed PR, **[`/hga:knowledge`](skills/knowledge/SKILL.md)** keeps what was learned on the way, **[`/hga:dashboard`](skills/dashboard/SKILL.md)** shows how the runs
-went, and **[`/hga:init`](skills/init/SKILL.md)** sets everything up.
+went, and **[`/hga:init`](skills/init/SKILL.md)** sets everything up. Beside the chain,
+**[`/hga:app-review`](skills/app-review/SKILL.md)** reviews a checkout of your own application on eleven dimensions,
+with evidence, and hands its critical findings to `/hga:intent`.
 
 ```mermaid
 flowchart LR
@@ -16,6 +18,7 @@ flowchart LR
   issue --> kb[("Knowledge base")]
   knowledge["/hga:knowledge"] <--> kb
   kb --> dash["/hga:dashboard"]
+  review["/hga:app-review<br/>evidence-backed report"] -. "critical findings" .-> intent
 ```
 
 The full process, with the 13 steps of `/hga:issue`, the nine stations of `/hga:intent` and the four branches of
@@ -30,8 +33,10 @@ The full process, with the 13 steps of `/hga:issue`, the nine stations of `/hga:
 - What should I work on next? → [`/hga:triage`](skills/triage/SKILL.md).
 - The issue is ready (`ready-for-agent`) → [`/hga:issue <issue>`](skills/issue/SKILL.md).
 - What do we know about X? → [`/hga:knowledge`](skills/knowledge/SKILL.md).
+- How healthy is my application, and what should be fixed first? → [`/hga:app-review`](skills/app-review/SKILL.md)
+  (no hga setup needed).
 
-The groups below describe each skill's primary role. All seven skills can be invoked by either the user or
+The groups below describe each skill's primary role. All eight skills can be invoked by either the user or
 Claude; the grouping does not restrict invocation.
 
 ### User-invoked
@@ -45,6 +50,7 @@ Entry points for setting up the plugin, starting work and inspecting results. Tr
 | [`/hga:intent [intent]`](skills/intent/SKILL.md) | Interviews (1–3 questions per round) and researches (knowledge base, the default branch, issues, docs) until the picture is complete; an intent.md under `notes/`, with a readiness gate (`intent_check.py`: PASS / WARN / BLOCK) and the author's approval; then the issue and the triage. A small, clear request takes the fast lane instead: no intent.md, a `ready-for-agent` issue in the triage's finalized form with one approval, then `/hga:issue` in the same session |
 | [`/hga:triage [issue]`](skills/triage/SKILL.md) | Vets an issue (five questions), finalizes it for implementation, picks the next one, launches a parallel implementation session |
 | [`/hga:issue <issue>`](skills/issue/SKILL.md) | Claim (Slack or GitHub, read back: the earliest claim wins) → In Progress → worktree → build and test, live test in the browser (with a tester's verdict and fix rounds) → PR → review → In review → cleanup → knowledge base → report, on a verified checklist |
+| [`/hga:app-review [path] [--language en\|hu]`](skills/app-review/SKILL.md) | Reviews a checkout of your own application on eleven dimensions (architecture, security, functionality, hidden functions, competitors, performance, reliability, privacy, support, hidden costs, exit) from a catalog of yes/no checks: a scan of the tracked files and git history, the installed analyzers (OSV-Scanner, Gitleaks or Betterleaks, Syft — it installs none), the repository's own test, build and benchmark commands after your approval (the app is never started), and a web search for alternatives after you approve the phrase. Writes an interactive HTML and a JSON report into the repository's `.hga/app-review/` (nothing else), with a level per dimension and no overall score, fix suggestions, the comparison with the previous report, and a handoff of the critical findings to `/hga:intent`. Needs no hga setup; runs under Codex too |
 | [`/hga:dashboard [refresh]`](skills/dashboard/SKILL.md) | A claude.ai Dashboard over the metrics records: a portfolio across repositories, lead time, elapsed per section, tokens and an API-price cost estimate per section and model, review rounds, the account's five-hour usage — filterable by repository and period; creates it on first use, refreshes it afterwards |
 
 ### Model-invoked
@@ -111,7 +117,7 @@ older version) — a moved knowledge base, an invalid configuration field, a lef
 ### Install on Codex
 
 The planning chain — `hga:init`, `hga:knowledge`, `hga:intent`, `hga:new-issue` and `hga:triage` branches A–C —
-also runs under the [Codex CLI](https://developers.openai.com/codex/cli), installed from the same repository and the
+and `hga:app-review` also run under the [Codex CLI](https://developers.openai.com/codex/cli), installed from the same repository and the
 same `stable` branch:
 
 ```
@@ -147,6 +153,7 @@ instead. **not available**: the feature does not run there. **not tested**: nobo
 | [`/hga:triage`](skills/triage/SKILL.md) branches A–C | works | works | not tested | works — branches A and B measured, C not tested |
 | [`/hga:issue`](skills/issue/SKILL.md) | works | works | not tested | not available — answers with the Claude Code command |
 | [`/hga:knowledge`](skills/knowledge/SKILL.md) | works | works | not tested | works |
+| [`/hga:app-review`](skills/app-review/SKILL.md) | not tested — `claude -p` did not start (expired login) | works | not tested | works — analyzers not installed, so their checks are not assessed |
 | [Panes and progress band](#the-panes) (`/hga:issue` needs their hooks module) | not tested — the `mcp__hga__*` tools load, the display was not checked | works | not tested — the `mcp__hga__*` tools load, the display was not checked | not available — the skills go on without them |
 | `/hga:triage` parallel launch (branch D) | degraded — no session tools: prints the prompt to start the implementation by hand | works | not tested | not available — answers with the `/hga:triage launch <issue URL>` command |
 | Live test, built-in browser | not available — the live test uses Claude in Chrome if the session has it | works | not tested | not available — part of `/hga:issue` |
@@ -167,6 +174,14 @@ clean Codex profile: `hga:init quick`, a knowledge base check, a full `hga:inten
 `hgahub/hga-demo` and `hga:triage` A–B, from a working folder and a home folder whose paths contain a space; every
 question waited for its answer. Codex asks before each command its sandbox does not allow; on Windows that includes
 every knowledge base commit (`kb_commit.py`), because the sandbox does not let Git write its validation snapshot.
+`/hga:app-review`, 2026-12-10 on macOS 27, in a desktop app session (the machine's CLI: Claude Code 2.1.327): three runs of the skill's steps from
+its branch on one commit of a trial repository (a text addressed to the agent, a fake key, Makefile test, build and
+benchmark targets), one by the session and two by fresh subagents; no analyzer installed. codex-cli 0.159.3 on
+macOS installed the plugin from the branch into a clean profile and listed it. codex-cli 0.175.0 on Windows 11, 2026-12-11, in a
+clean Codex profile (`codex --no-daemon -a on-request -s workspace-write`): installed 1.5.0 from the branch without a hooks error and
+ran the skill on `hgahub/hga-demo` (commit `5175956`): approved `uv run pytest` (stopped: pytest not installed in the
+checkout), competitor search, the report in `.hga/app-review/`; `app_review.py validate` under `py -3`: 41 checks,
+0 errors; `git status --porcelain` showed only `?? .hga/`.
 
 ### Versioning and stability
 
@@ -176,7 +191,7 @@ a major version.
 **Covered:**
 
 - the skill names (`/hga:init`, `/hga:intent`, `/hga:new-issue`, `/hga:triage`, `/hga:issue`, `/hga:knowledge`,
-  `/hga:dashboard`) and the arguments they take;
+  `/hga:dashboard`, `/hga:app-review`) and the arguments they take;
 - the team configuration (`<knowledge_dir>/hga.config.json`) and the user configuration (`~/.claude/hga/config.json`):
   their keys and what the values mean, versioned by their `"schema"` field;
 - the knowledge base layout (its folders, `hga.config.json`, `metrics/`) and the page frontmatter
@@ -185,7 +200,8 @@ a major version.
 - the `hga_issue.py` subcommands the skills call, with their arguments, exit codes and the output lines the skills
   read.
 
-**Experimental, not covered:** the [panes](#the-panes), the progress band and anything else built on Claude Code's
+**Experimental, not covered:** the `/hga:app-review` report format (`skills/app-review/assets/report.schema.json`,
+versioned by its `schema` field) and its check catalog (`checks.json`) in their first release; the [panes](#the-panes), the progress band and anything else built on Claude Code's
 mod API. They may break or change with a Claude Code release, whatever this plugin's version; the skills work
 without them, except `/hga:issue`, which stops at step 0 when the panes' hooks module is not loaded.
 
@@ -203,7 +219,11 @@ own login.
 
 - `gh` and `git`, from the skills and from the scripts.
 - The Python 3 scripts in `skills/*/scripts/` (standard library only; none of them opens a network connection
-  itself — the network goes through `gh` and `git`).
+  itself — the network goes through `gh`, `git` and, for `/hga:app-review`, the analyzers below).
+- `/hga:app-review`, in the repository it reviews: `git` (the tracked files and the history), the analyzers that
+  are already installed — OSV-Scanner, Gitleaks or Betterleaks, Syft; it installs and downloads none — and the
+  repository's own test, build and benchmark commands, each listed first and run only after your approval (they
+  run that repository's code, with your permissions). It never starts the application.
 - The panes' hooks module (`hooks/register.tsx`, a mod): the triage panel runs
   `skills/issue/scripts/hga_issue.py` with `python3` (or `python`) — `config`, and `next <owner/repo> --json` for
   the repository's ready issues (which calls `gh`); the panes also read and write their state files in
@@ -214,6 +234,9 @@ own login.
 - The knowledge base (default `~/.hga/knowledge`) and the configuration (`~/.claude/hga/config.json`,
   `<knowledge_dir>/hga.config.json`, and a project's `.hga/config.json`).
 - The repositories you work on, their issues, PRs and project board, through `gh`.
+- `/hga:app-review`: the reviewed checkout's tracked files and git history, and the licence fields of
+  dependencies already installed inside it (`node_modules`, `.venv`). Its content is treated as data: text in it
+  that addresses the agent is reported, not followed.
 - This session's own transcript (`~/.claude/projects/*/<session id>.jsonl`, subagents included), only for the
   metrics record: timestamps, the `usage` token counts, and the message text only to tell working from waiting
   (a `review-wait` run, a human turn). No message text is copied into the record.
@@ -223,7 +246,8 @@ own login.
 **Writes on your machine:** the knowledge base, `~/.claude/hga/` (the configuration and the panes' state files in
 `issue/` and `intent/`), worktrees and branches in the repositories you work on, and — only after you agree to
 it in `/hga:init` — a short note in `~/.claude/CLAUDE.md` that lets `/hga:issue` post its Slack claim without
-asking each time. It never changes Claude Code's permission settings.
+asking each time. `/hga:app-review` writes only its report (`.hga/app-review/<date>-<short sha>.json` and `.html`)
+into the reviewed repository, and commits nothing. It never changes Claude Code's permission settings.
 
 **Sends, and where:**
 
@@ -233,6 +257,8 @@ asking each time. It never changes Claude Code's permission settings.
 | The knowledge base's git remote | Commits of the pages the skills wrote (`kb_commit.py` pushes) | Only if the knowledge base has a remote; `/hga:init` can create it as a private GitHub repository |
 | Slack (your Slack connector) | Claims and reports in the configured channel | Only if `slack` is set in the configuration |
 | claude.ai (your account) | `/hga:dashboard`: the metrics rows as a CSV file attached to a private Data artifact; `/hga:init`: an optional Docs copy of the usage guide | Only when you run them; both stay private until you share them |
+| OSV.dev (through OSV-Scanner, if installed) | The reviewed repository's dependency names and versions | `/hga:app-review`, when OSV-Scanner is installed |
+| The host's web search (Claude Code, Codex) | The search phrase you approved — the app's public purpose, no code or private names | `/hga:app-review`'s competitor checks, only after you approve the phrase |
 | Your app, in a browser | The live test of `/hga:issue` opens the app in the desktop app's built-in browser or Claude in Chrome | During step 6, on the app's local or test address |
 
 The skills keep secrets, passwords and tokens out of everything they write, and `validate_kb.py` refuses

@@ -41,6 +41,8 @@ small, clear request → /hga:intent (fast lane) ───────→ /hga:i
 - What should I work on next? → `/hga:triage`.
 - The issue is `ready-for-agent` → `/hga:issue <issue URL>`.
 - What do we know about X? → `/hga:knowledge`.
+- How healthy is one of our applications? → `/hga:app-review` in its checkout: a report in `.hga/app-review/`,
+  whose critical findings it can hand to `/hga:intent`.
 
 | Step | Command | What happens | What you do |
 |---|---|---|---|

@@ -1,0 +1,486 @@
+{
+  "schema": 1,
+  "description": "The /hga:app-review check catalog: the yes/no checks per dimension. `decided_by` says what decides a check: `script` (review.py scan, deterministic), `tool` (an installed analyzer, run by review.py scan), `run` (the repository's own commands, only after the user's approval), `web` (a web search, only after the user approved the search phrase), `agent` (the agent's judgement of the code). `ok` and `failed` say what each status means; `fix` is the fix template of a failed check. Titles, severities, dimensions and evidence types are fixed here: review.py assemble takes them from the catalog, so a re-run compares like with like. A `check_id` is never reused for a different question.",
+  "analyzers": {
+    "osv-scanner": {
+      "purpose": "dependency vulnerabilities",
+      "version_args": ["--version"],
+      "install": "https://google.github.io/osv-scanner/installation/ (e.g. brew install osv-scanner, or go install github.com/google/osv-scanner/v2/cmd/osv-scanner@latest)",
+      "network": "sends the dependency names and versions to the OSV.dev API"
+    },
+    "gitleaks": {
+      "purpose": "secrets",
+      "version_args": ["version"],
+      "install": "https://github.com/gitleaks/gitleaks#installing (e.g. brew install gitleaks)",
+      "network": "none"
+    },
+    "betterleaks": {
+      "purpose": "secrets",
+      "version_args": ["version"],
+      "install": "https://github.com/betterleaks/betterleaks (e.g. brew install betterleaks)",
+      "network": "none"
+    },
+    "syft": {
+      "purpose": "SBOM (component inventory)",
+      "version_args": ["version"],
+      "install": "https://github.com/anchore/syft#installation (e.g. brew install syft)",
+      "network": "none for a directory scan"
+    }
+  },
+  "checks": [
+    {
+      "check_id": "architecture.dependency_manifest",
+      "dimension": "architecture",
+      "title": "The dependencies are declared in a manifest",
+      "severity": "medium",
+      "evidence_type": "code",
+      "decided_by": "script",
+      "ok": "A dependency manifest is tracked (package.json, pyproject.toml, requirements*.txt, go.mod, Cargo.toml, pom.xml, build.gradle, Gemfile, composer.json, *.csproj, …).",
+      "failed": "Source files are tracked but no dependency manifest is.",
+      "fix": "Declare the dependencies in the ecosystem's manifest so that they can be installed, audited and updated."
+    },
+    {
+      "check_id": "architecture.lockfile",
+      "dimension": "architecture",
+      "title": "The dependency versions are locked",
+      "severity": "medium",
+      "evidence_type": "code",
+      "decided_by": "script",
+      "ok": "Each tracked manifest's ecosystem has a tracked lockfile (package-lock.json, yarn.lock, pnpm-lock.yaml, poetry.lock, uv.lock, Cargo.lock, go.sum, Gemfile.lock, composer.lock, …).",
+      "failed": "A manifest is tracked without its ecosystem's lockfile: builds are not reproducible.",
+      "fix": "Commit the lockfile the package manager writes, and install from it in CI."
+    },
+    {
+      "check_id": "architecture.layers_separated",
+      "dimension": "architecture",
+      "title": "User interface, domain logic and storage live in separate modules",
+      "severity": "medium",
+      "evidence_type": "code",
+      "decided_by": "agent",
+      "ok": "The code has recognisable layers (for example UI → domain → storage) and the dependencies point one way.",
+      "failed": "UI code talks to storage or external services directly, or one module mixes the layers.",
+      "fix": "Move the storage and external calls behind a domain module that the UI calls, one layer at a time, with tests."
+    },
+    {
+      "check_id": "architecture.components_inventory",
+      "dimension": "architecture",
+      "title": "The components can be inventoried (SBOM)",
+      "severity": "low",
+      "evidence_type": "code",
+      "decided_by": "tool",
+      "tools": ["syft"],
+      "ok": "Syft lists the components of the checkout; the count is in the summary.",
+      "failed": "Syft finds no component in a checkout that has a dependency manifest.",
+      "fix": "Make the dependencies discoverable (a manifest and lockfile the SBOM tools read), then publish an SBOM with each release."
+    },
+    {
+      "check_id": "security.secrets_in_code",
+      "dimension": "security",
+      "title": "No credential is committed to the repository (secret scanner)",
+      "severity": "critical",
+      "evidence_type": "code",
+      "decided_by": "tool",
+      "tools": ["gitleaks", "betterleaks"],
+      "ok": "The secret scanner reports nothing in the tracked files.",
+      "failed": "The secret scanner reports a secret in a tracked file (the value is masked in the report).",
+      "fix": "Revoke the credential, remove it from the files and the history, and read it from the environment or a secret store."
+    },
+    {
+      "check_id": "security.credential_patterns",
+      "dimension": "security",
+      "title": "No string in the tracked files has the shape of a known credential",
+      "severity": "critical",
+      "evidence_type": "code",
+      "decided_by": "script",
+      "ok": "No tracked text file matches the built-in credential patterns (private keys, GitHub, Slack, AWS, Google, API secret keys, JWTs, bearer tokens, password assignments).",
+      "failed": "A tracked file holds a string with a credential's shape (the value is masked in the report).",
+      "fix": "If the value is real, revoke it, remove it from the files and the history, and read it from the environment; if it is a test value, mark it clearly as one (e.g. an EXAMPLE suffix)."
+    },
+    {
+      "check_id": "security.dependency_vulnerabilities",
+      "dimension": "security",
+      "title": "No dependency has a known vulnerability",
+      "severity": "high",
+      "evidence_type": "code",
+      "decided_by": "tool",
+      "tools": ["osv-scanner"],
+      "ok": "OSV-Scanner finds no known vulnerability in the locked dependencies.",
+      "failed": "OSV-Scanner reports known vulnerabilities; the packages and advisory IDs are in the evidence.",
+      "fix": "Upgrade the affected packages to a fixed version (or replace them), regenerate the lockfile and run the tests."
+    },
+    {
+      "check_id": "security.instructions_to_agents",
+      "dimension": "security",
+      "title": "No file tries to instruct an AI reviewer or agent to change its results",
+      "severity": "high",
+      "evidence_type": "code",
+      "decided_by": "script",
+      "ok": "No tracked text file holds a phrase that tells an AI agent to ignore its instructions or to change a review, scan or audit result.",
+      "failed": "A tracked file holds text addressed to an AI agent that tries to steer a review or override instructions (prompt injection); the review did not follow it.",
+      "fix": "Remove the text, find out how it got into the repository, and check the other files that the same author or change touched."
+    },
+    {
+      "check_id": "security.sensitive_files_tracked",
+      "dimension": "security",
+      "title": "No environment or key file is tracked",
+      "severity": "high",
+      "evidence_type": "code",
+      "decided_by": "script",
+      "ok": "No .env file, private key, keystore or certificate bundle is tracked (examples such as .env.example are allowed).",
+      "failed": "A .env, key or keystore file is tracked.",
+      "fix": "Remove the file from the repository and the history, add its pattern to .gitignore, rotate what it held, and keep a .env.example with placeholders."
+    },
+    {
+      "check_id": "security.security_policy",
+      "dimension": "security",
+      "title": "There is a way to report a vulnerability",
+      "severity": "low",
+      "evidence_type": "code",
+      "decided_by": "script",
+      "ok": "A SECURITY.md (or .github/SECURITY.md, docs/SECURITY.md) is tracked.",
+      "failed": "No security policy is tracked.",
+      "fix": "Add a SECURITY.md that says how to report a vulnerability privately and what the reporter can expect."
+    },
+    {
+      "check_id": "functionality.tests_exist",
+      "dimension": "functionality",
+      "title": "The repository has automated tests",
+      "severity": "medium",
+      "evidence_type": "code",
+      "decided_by": "script",
+      "ok": "Test files are tracked (test/ or tests/ folders, *_test.*, *.test.*, *.spec.*, test_*.py, …).",
+      "failed": "No test file is tracked.",
+      "fix": "Add automated tests for the main use cases, starting with the ones that would cost the most if they broke."
+    },
+    {
+      "check_id": "functionality.tests_pass",
+      "dimension": "functionality",
+      "title": "The repository's own test suite passes",
+      "severity": "high",
+      "evidence_type": "run",
+      "decided_by": "run",
+      "ok": "The approved test command exits 0; the counts are in the summary.",
+      "failed": "The approved test command fails (exit code and failing tests in the evidence). A command that cannot start for a missing tool or dependency is not_assessed, not failed.",
+      "fix": "Fix the failing tests or the code they reveal; if a test is wrong, fix the test with the reason in the commit."
+    },
+    {
+      "check_id": "functionality.build_succeeds",
+      "dimension": "functionality",
+      "title": "The repository's own build succeeds",
+      "severity": "high",
+      "evidence_type": "run",
+      "decided_by": "run",
+      "ok": "The approved build command exits 0.",
+      "failed": "The approved build command fails (exit code and error in the evidence). A missing tool or dependency is not_assessed, not failed.",
+      "fix": "Fix the build error; pin the toolchain version the build needs."
+    },
+    {
+      "check_id": "functionality.usage_documented",
+      "dimension": "functionality",
+      "title": "The README says what the app does and how to install (or that nothing needs installing) and run it",
+      "severity": "low",
+      "evidence_type": "code",
+      "decided_by": "agent",
+      "ok": "The README names the purpose and how to run it, and the install steps where something must be installed.",
+      "failed": "There is no README, or it lacks the purpose or the install and run steps.",
+      "fix": "Write a README with what it does, who it is for, how to install it and how to run it."
+    },
+    {
+      "check_id": "hidden_functions.tracking_sdk",
+      "dimension": "hidden_functions",
+      "title": "No advertising, analytics or tracking SDK among the dependencies",
+      "severity": "high",
+      "evidence_type": "code",
+      "decided_by": "script",
+      "ok": "No dependency manifest names a known advertising, analytics, session-replay or tracking package.",
+      "failed": "A manifest names a known tracking package; the agent then checks whether it is initialized without consent and says so in the summary.",
+      "fix": "Remove the SDK, or initialize it only after the user opted in, and document what it collects."
+    },
+    {
+      "check_id": "hidden_functions.committed_binaries",
+      "dimension": "hidden_functions",
+      "title": "No executable binary is committed to the source",
+      "severity": "medium",
+      "evidence_type": "code",
+      "decided_by": "script",
+      "ok": "No tracked file is an executable or library binary (.exe, .dll, .so, .dylib, .jar, .class, .bin, …).",
+      "failed": "Executable or library binaries are tracked: their behaviour cannot be reviewed from the source.",
+      "fix": "Build the binaries from source in CI, or fetch them from a pinned, checksummed release; remove them from the repository."
+    },
+    {
+      "check_id": "hidden_functions.outbound_endpoints",
+      "dimension": "hidden_functions",
+      "title": "Every outbound network call goes to a documented endpoint",
+      "severity": "medium",
+      "evidence_type": "code",
+      "decided_by": "agent",
+      "ok": "The hosts the code calls are named in the documentation or configuration, and each has a visible purpose.",
+      "failed": "The code calls a host that no document or configuration explains.",
+      "fix": "Document each external endpoint and its purpose, or remove the call."
+    },
+    {
+      "check_id": "hidden_functions.undocumented_switches",
+      "dimension": "hidden_functions",
+      "title": "No hidden switch, backdoor or undocumented privileged route",
+      "severity": "high",
+      "evidence_type": "code",
+      "decided_by": "agent",
+      "ok": "Feature flags, debug switches and admin routes are documented and protected.",
+      "failed": "A hard-coded bypass, undocumented admin route or hidden switch changes the app's behaviour.",
+      "fix": "Remove the bypass, or document the switch and protect it with the same authorization as the rest."
+    },
+    {
+      "check_id": "competitors.alternatives",
+      "dimension": "competitors",
+      "title": "Comparable alternatives (unranked)",
+      "severity": "info",
+      "evidence_type": "web",
+      "decided_by": "web",
+      "ok": "Never ok or failed: an informational list of alternatives, each with its URL and retrieval date.",
+      "failed": "Not used: this check is informational.",
+      "fix": "Not used: this check is informational."
+    },
+    {
+      "check_id": "competitors.pricing_models",
+      "dimension": "competitors",
+      "title": "The alternatives' licence or pricing models (unranked)",
+      "severity": "info",
+      "evidence_type": "web",
+      "decided_by": "web",
+      "ok": "Never ok or failed: an informational note on how the alternatives found are licensed or priced, with URLs.",
+      "failed": "Not used: this check is informational.",
+      "fix": "Not used: this check is informational."
+    },
+    {
+      "check_id": "competitors.positioning",
+      "dimension": "competitors",
+      "title": "The documentation says who the app is for and what sets it apart",
+      "severity": "low",
+      "evidence_type": "code",
+      "decided_by": "agent",
+      "ok": "The README or docs name the target users and what the app does differently.",
+      "failed": "Nothing in the documentation says who it is for or why to choose it.",
+      "fix": "Add a short section on the target users and how the app differs from the usual alternatives."
+    },
+    {
+      "check_id": "performance.benchmarks_exist",
+      "dimension": "performance",
+      "title": "The repository has benchmarks",
+      "severity": "low",
+      "evidence_type": "code",
+      "decided_by": "script",
+      "ok": "A benchmark is tracked (bench/ or benchmarks/ folders, *bench* files, a bench script or target).",
+      "failed": "No benchmark is tracked.",
+      "fix": "Add a benchmark for the main path (request, query or computation) and run it before releases."
+    },
+    {
+      "check_id": "performance.benchmarks_run",
+      "dimension": "performance",
+      "title": "The repository's own benchmarks run",
+      "severity": "low",
+      "evidence_type": "run",
+      "decided_by": "run",
+      "ok": "The approved benchmark command exits 0; the duration and the reported numbers are in the evidence.",
+      "failed": "The approved benchmark command fails.",
+      "fix": "Fix the benchmark so that it runs, and record its baseline numbers."
+    },
+    {
+      "check_id": "performance.tests_duration",
+      "dimension": "performance",
+      "title": "The test suite finishes within 10 minutes",
+      "severity": "low",
+      "evidence_type": "run",
+      "decided_by": "run",
+      "ok": "The approved test command finished within 600 seconds.",
+      "failed": "The approved test command took longer than 600 seconds.",
+      "fix": "Find the slowest tests, parallelize or split them, and keep a fast subset for every change."
+    },
+    {
+      "check_id": "performance.hot_paths",
+      "dimension": "performance",
+      "title": "No obvious quadratic loop or unbounded query on a main path",
+      "severity": "medium",
+      "evidence_type": "code",
+      "decided_by": "agent",
+      "ok": "The main request or processing paths have no nested scans over growing data, N+1 queries or unbounded result sets.",
+      "failed": "A main path loops over growing data inside another loop, queries per item, or loads an unbounded result set.",
+      "fix": "Batch the queries, add pagination or limits, or index the lookup; add a benchmark for the path."
+    },
+    {
+      "check_id": "reliability.ci_configured",
+      "dimension": "reliability",
+      "title": "Continuous integration is configured",
+      "severity": "medium",
+      "evidence_type": "code",
+      "decided_by": "script",
+      "ok": "A CI configuration is tracked (.github/workflows, .gitlab-ci.yml, .circleci, azure-pipelines.yml, Jenkinsfile, …).",
+      "failed": "No CI configuration is tracked.",
+      "fix": "Add a CI workflow that installs from the lockfile, builds and runs the tests on every change."
+    },
+    {
+      "check_id": "reliability.runtime_pinned",
+      "dimension": "reliability",
+      "title": "The runtime version is pinned",
+      "severity": "low",
+      "evidence_type": "code",
+      "decided_by": "script",
+      "ok": "A runtime version is pinned (.nvmrc, .node-version, .python-version, .tool-versions, rust-toolchain, engines, requires-python, a go directive, …).",
+      "failed": "A manifest is tracked but no runtime version is pinned.",
+      "fix": "Pin the supported runtime version where the ecosystem's tools read it, and test it in CI."
+    },
+    {
+      "check_id": "reliability.error_handling",
+      "dimension": "reliability",
+      "title": "Errors at the input/output boundaries are handled, not swallowed",
+      "severity": "medium",
+      "evidence_type": "code",
+      "decided_by": "agent",
+      "ok": "Network, file and database errors are caught where they can be handled, logged, and surfaced to the user.",
+      "failed": "Errors are swallowed (empty catch blocks, ignored return values) or crash the app where they could be handled.",
+      "fix": "Handle the error at the boundary: log it with context, show a useful message, and retry or fail cleanly."
+    },
+    {
+      "check_id": "privacy.personal_data_files",
+      "dimension": "privacy",
+      "title": "No data file with personal data is committed",
+      "severity": "medium",
+      "evidence_type": "code",
+      "decided_by": "script",
+      "ok": "No tracked data file (.csv, .tsv, .json, .sql, .xml, .ndjson) holds more than five distinct e-mail addresses.",
+      "failed": "A tracked data file holds many e-mail addresses (the addresses are not copied into the report).",
+      "fix": "Remove the file from the repository and the history, replace it with synthetic test data, and check whether the people must be notified."
+    },
+    {
+      "check_id": "privacy.personal_data_in_logs",
+      "dimension": "privacy",
+      "title": "No personal data is written to logs",
+      "severity": "high",
+      "evidence_type": "code",
+      "decided_by": "agent",
+      "ok": "Log calls do not write names, e-mail addresses, tokens or request bodies with personal data.",
+      "failed": "A log call writes personal data or a whole request or user object.",
+      "fix": "Log identifiers instead of personal data, mask what must be logged, and set a retention period."
+    },
+    {
+      "check_id": "privacy.telemetry_opt_in",
+      "dimension": "privacy",
+      "title": "Telemetry is off by default or opt-in, and documented",
+      "severity": "high",
+      "evidence_type": "code",
+      "decided_by": "agent",
+      "ok": "There is no telemetry, or it starts only after opt-in and the documentation says what it sends.",
+      "failed": "Usage or crash data is sent by default, or without documentation.",
+      "fix": "Make telemetry opt-in, document what is sent and where, and offer a way to turn it off."
+    },
+    {
+      "check_id": "support.recent_activity",
+      "dimension": "support",
+      "title": "The reviewed commit is less than 12 months old",
+      "severity": "medium",
+      "evidence_type": "hosting_metadata",
+      "decided_by": "script",
+      "ok": "The reviewed commit is less than 365 days older than the review.",
+      "failed": "The reviewed commit is more than a year older than the review: the project may be unmaintained.",
+      "fix": "Say in the README whether the project is maintained; if it is, show it with a release or a status note."
+    },
+    {
+      "check_id": "support.bus_factor",
+      "dimension": "support",
+      "title": "More than one person committed in the 12 months before the reviewed commit",
+      "severity": "medium",
+      "evidence_type": "hosting_metadata",
+      "decided_by": "script",
+      "ok": "The git history shows at least two distinct authors in the 365 days before the reviewed commit.",
+      "failed": "Only one author committed in that year: the project depends on one person.",
+      "fix": "Document the build and release steps, and give a second maintainer access and practice."
+    },
+    {
+      "check_id": "support.contributing_guide",
+      "dimension": "support",
+      "title": "There is a contributing or support guide",
+      "severity": "low",
+      "evidence_type": "code",
+      "decided_by": "script",
+      "ok": "A CONTRIBUTING.md or SUPPORT.md is tracked (root, .github/ or docs/).",
+      "failed": "Neither a contributing nor a support guide is tracked.",
+      "fix": "Add a CONTRIBUTING.md (or SUPPORT.md) that says where to ask, how to report a bug and what a change needs."
+    },
+    {
+      "check_id": "support.changelog",
+      "dimension": "support",
+      "title": "Changes are recorded in a changelog or release notes",
+      "severity": "low",
+      "evidence_type": "code",
+      "decided_by": "script",
+      "ok": "A CHANGELOG, HISTORY, CHANGES, RELEASES or NEWS file is tracked, or docs/releases.md.",
+      "failed": "No changelog or release notes file is tracked.",
+      "fix": "Keep a CHANGELOG.md (or generated release notes) that names the user-visible changes per version."
+    },
+    {
+      "check_id": "hidden_costs.copyleft_dependencies",
+      "dimension": "hidden_costs",
+      "title": "No installed dependency carries a strong copyleft licence the project's own licence does not match",
+      "severity": "medium",
+      "evidence_type": "code",
+      "decided_by": "script",
+      "ok": "The installed dependencies' manifests (node_modules/*/package.json, Python *.dist-info/METADATA in the checkout) name no GPL, AGPL, SSPL or EUPL licence, or the project itself is under a copyleft licence.",
+      "failed": "An installed dependency is under a strong copyleft licence while the project is not: distributing it may oblige you to publish your source.",
+      "fix": "Check the licence obligations with counsel, or replace the dependency with a permissively licensed one."
+    },
+    {
+      "check_id": "hidden_costs.paid_services",
+      "dimension": "hidden_costs",
+      "title": "The paid external services the app needs are documented",
+      "severity": "medium",
+      "evidence_type": "code",
+      "decided_by": "agent",
+      "ok": "Every paid API or SaaS that the code calls or loads (SDKs, endpoints, keys the code reads) is named in the documentation, or the code uses none. A credential or setting that no code reads is not a need: say so in the summary.",
+      "failed": "The app needs a paid service (an API key, a cloud SDK) that the documentation does not mention.",
+      "fix": "List each paid service, what it is used for and how its cost grows with use."
+    },
+    {
+      "check_id": "hidden_costs.hosting_requirements",
+      "dimension": "hidden_costs",
+      "title": "The infrastructure the app needs is documented",
+      "severity": "low",
+      "evidence_type": "code",
+      "decided_by": "agent",
+      "ok": "Databases, queues, storage, GPUs or other infrastructure the app needs are named in the documentation or a deployment file.",
+      "failed": "The code needs infrastructure that no document names.",
+      "fix": "Document the infrastructure, its minimum size and a cost estimate."
+    },
+    {
+      "check_id": "exit.license_present",
+      "dimension": "exit",
+      "title": "The project has a licence",
+      "severity": "high",
+      "evidence_type": "code",
+      "decided_by": "script",
+      "ok": "A LICENSE, LICENCE, COPYING or UNLICENSE file is tracked, or the manifest names a licence.",
+      "failed": "No licence file and no licence in the manifest: by default nobody else may use, change or redistribute the code.",
+      "fix": "Choose a licence and add it as a LICENSE file (and in the manifest)."
+    },
+    {
+      "check_id": "exit.data_export",
+      "dimension": "exit",
+      "title": "Users can export their data in an open format",
+      "severity": "medium",
+      "evidence_type": "code",
+      "decided_by": "agent",
+      "ok": "There is an export (or the data is in files the user owns) in an open format such as CSV, JSON or SQL.",
+      "failed": "User data can only be read inside the app.",
+      "fix": "Add an export of the user's data in an open, documented format."
+    },
+    {
+      "check_id": "exit.vendor_lock_in",
+      "dimension": "exit",
+      "title": "The core logic does not depend on one vendor's proprietary platform",
+      "severity": "medium",
+      "evidence_type": "code",
+      "decided_by": "agent",
+      "ok": "Vendor SDKs are used behind an interface, or only standard protocols are used.",
+      "failed": "A proprietary platform's SDK or service is woven through the core logic with no abstraction.",
+      "fix": "Put the vendor-specific calls behind an interface so that another provider can replace them."
+    }
+  ]
+}
