@@ -1,6 +1,6 @@
 ---
 name: dashboard
-description: Use when someone wants to see how the hga issue runs went — a portfolio across repositories, lead times, elapsed time per section, tokens, an API-price cost estimate, review rounds, risk classes, aborted runs, plan usage — across repositories and over a period. Aggregates the knowledge base's metrics records (written by /hga:issue step 12) with `hga_issue.py metrics`, then creates a claude.ai Data artifact (the type formerly called Dashboard) on first use or refreshes the existing one with the new rows.
+description: Use when someone wants to see how the hga issue runs went — a portfolio across repositories, lead times, elapsed time per section, tokens, an API-price cost estimate, review rounds, risk classes, aborted runs, plan usage — across repositories and over a period, plus this machine's whole Claude Code and Codex token use. Aggregates the knowledge base's metrics records (written by /hga:issue step 12) with `hga_issue.py metrics` and the local agent logs with `hga_issue.py usage`, then creates a claude.ai Data artifact (the type formerly called Dashboard) on first use or refreshes the existing one with the new rows.
 user-invocable: true
 disable-model-invocation: true
 argument-hint: "[refresh]"
@@ -23,8 +23,8 @@ configuration.
 - `K` = `knowledge_dir` from `HGA config` (default `~/.hga/knowledge`). From the same output: `language` (the
   dashboard's words: title, headings, labels, notes — column names and model ids stay as they are), and
   `dashboard_url` (the existing dashboard, if any; it lives in `~/.claude/hga/config.json`).
-- `F` = `<scratchpad>/hga-metrics.csv` (this session's scratchpad directory; never inside the knowledge base or
-  a repository).
+- `F` = `<scratchpad>/hga-metrics.csv` and `U` = `<scratchpad>/hga-usage.csv` (this session's scratchpad
+  directory; never inside the knowledge base or a repository).
 
 `/hga:dashboard` creates the dashboard if there is none, otherwise refreshes it. `/hga:dashboard refresh` only
 refreshes the data, and stops with a note if there is no dashboard yet. A request to change the page ("add a
@@ -105,12 +105,28 @@ The rows (one table, the `kind` column tells them apart; the schema of the recor
 - **Abort rate** = `aborted` / (`finished` + `unfinished` + `aborted`). `open` runs and runs with an empty
   `outcome` are left out of both sides: an older run could not have been counted as aborted.
 
+**Agent usage** — beside the runs, the machine's whole agent use, planning work included:
+
+```bash
+HGA usage --by day --format csv > "$U"
+```
+
+One row per host (`claude-code` / `codex`), model and `day`: `sessions` (active that day: summed over days it
+becomes session-days), `calls`, `input_tokens` (without
+cache reads), `cache_read_input_tokens`, `cache_creation_input_tokens`, `output_tokens`, `api_cost_usd_est`
+(empty for a model without a price). It reads this machine's local logs — every Claude Code and Codex
+session, not only hga runs — so it has no repository and never adds to the run rows. Show its stderr lines too
+(unreadable lines, unpriced models, the cost note). No rows (no logs on this machine) is not an error: the
+page's section then says so.
+
 ## 3. Say who can read it
 
-Before every upload, say: everyone who can open the dashboard can read the attached file — repository names,
-issue numbers, times, token counts and the cost estimate; the dashboard is private until the user shares it.
-On the **first** upload (creating), ask with `AskUserQuestion` — "Upload the metrics file (Recommended)" /
-"Not now" — and stop on "Not now". On a refresh, the sentence is enough.
+Before every upload, say: everyone who can open the dashboard can read the attached files — repository names,
+issue numbers, times, token counts and the cost estimate, and this machine's agent use per day and model; the
+dashboard is private until the user shares it.
+On the **first** upload (creating), and on the first refresh that adds the usage file, ask with
+`AskUserQuestion` — "Upload the files (Recommended)" / "Not now" — and stop on "Not now". On a refresh, the
+sentence is enough.
 
 ## 4. Create (no `dashboard_url`, or the old one is gone)
 
@@ -124,8 +140,8 @@ not a writer, say so and ask whether to make a new one (the old link is then rep
    (filters), `artifact-type/reference/design-defaults.md` and `artifact-type/reference/one-writer.md`.
 2. Right away, write the `url` into `~/.claude/hga/config.json` as `dashboard_url`: read the file first and
    change only that key (keep `knowledge_dir` and the rest). `HGA config` must then print it.
-3. Upload `F` to the dashboard's asset store (`Artifact` publish, `url`, `file_path` = `F`, `asset: true`);
-   keep the `url` the reply gives (`/_blob/<id>`) as it is.
+3. Upload `F` and `U` to the dashboard's asset store (`Artifact` publish, `url`, `file_path`, `asset: true`,
+   one call each); keep the `url` each reply gives (`/_blob/<id>`) as it is.
 4. Write the store in one `ArtifactData` `batch`:
    - `dash/meta` — `{title, lang}`, `lang` = the configured `language` code.
    - `datasets/hga_metrics` — `title` "hga runs, sections, models" (in the language), a `description` saying
@@ -133,6 +149,10 @@ not a writer, say so and ask whether to make a new one (the old link is then rep
      "hga-metrics.csv", format: "csv"}` (without `format` the type does not read the file as rows),
      `updated: {at: <HGA now>, by: "hga /hga:dashboard"}`. No `schedule` and not `fixed`: this skill refreshes
      it.
+   - `datasets/hga_usage` — the same for `U`: `title` "Agent usage on this machine" (in the language), a
+     `description` saying that one row is a host, model and day of every local Claude Code and Codex session
+     and that the cost is an API-price estimate, `source: {kind: "file", url, name: "hga-usage.csv", format:
+     "csv"}`, `updated`.
    - `dash/params` — the two filters and the pause mode (section 6), as `features.md` describes them.
    - `files/index.html` — the page (section 6).
 5. Run the type's check as its instructions say, fix what it confirms, then hand over (section 7).
@@ -145,14 +165,17 @@ not a writer, say so and ask whether to make a new one (the old link is then rep
    `url`, `name` and `format: "csv"` (a dashboard made before the type was renamed may lack it), and `updated`
    (`at` = `HGA now`). Get it back and check the `url` and the `format`. If `dash/meta` has no `lang`, add it
    in the same call.
-3. The previous file is an asset this skill uploaded and nothing references any more: remove it
-   (`Artifact` `action: "delete"`, `url` = the dashboard, `path` = its asset id from the old `/_blob/<id>`).
+   Then the same for `U` and `datasets/hga_usage`; a dashboard made before it has no such dataset — `create` it
+   as in 4.4 (the page's section comes with item 4 below).
+3. The previous files are assets this skill uploaded and nothing references any more: remove them
+   (`Artifact` `action: "delete"`, `url` = the dashboard, `path` = the asset id from each old `/_blob/<id>`).
 4. Leave the page alone, unless the user asked for a change or it lacks a chart or a behavior from section 6
    (such as the pause toggle or the portfolio; an older version of this skill wrote it): then `get` `files/index.html` (and
    `dash/params` if a filter is missing), change only that, and run the type's check. A page that still draws
    one bar per run in "Lead time per issue" or "Elapsed by section" lacks item 3's dot chart and item 5's
    weekly bars: rewrite those two charts and the Runs table's section columns (item 10), nothing else. A page
-   without the portfolio (item 2) gets it, with its calc, under the tiles; nothing else changes.
+   without the portfolio (item 2) gets it, with its calc, under the tiles; nothing else changes. A page without
+   the "Agent usage" section (item 11) gets it at the end; the run charts stay as they are.
 
 ## 6. The page
 
@@ -243,6 +266,18 @@ From top to bottom:
    Build, Review, Finish, pauses, active, difficulty, risk, n/a steps, rounds, tokens, cost estimate), newest
    first, keyed on `run`; aborted runs stand out. The four section columns are the run's section lead time
    (from its `kind=section` rows, after the mode), `—` when the run has no section row.
+11. **Agent usage** — from `dash.data("hga_usage")`, its own section under the run charts, headed with the
+   subtitle that it is every Claude Code and Codex session on this machine (planning work included, not only
+   hga runs) and that it has no repository: it follows the **period** filter (on `day`) but not the repository
+   filter or the pause mode. Tiles: total tokens and the API-price estimate (labeled as in item 1), each split
+   by host. A stacked bar chart per day — per week (Monday-based) when the period spans more than 31 days —
+   stacked by host and model (one color per model, as in item 6), with a toggle between tokens (the four token
+   fields added up) and `api_cost_usd_est`; every day or week of the period has a slot. A table by host and
+   model: **session-days**, calls, the four token fields, the cost estimate ("—" when unpriced, never $0).
+   Tooltips: the day or week, host, model, the sessions (a day) or session-days (a week), the four token fields
+   and the cost. A row's `sessions` counts the sessions active that day: a session that runs over two days is in
+   both rows, so a sum over days is session-days, never labeled "sessions". Its cost note sits beside it.
+   No rows in the period: "No agent usage in this period".
 
 A filter that leaves no rows shows "No runs in this period" in each chart, not an empty axis.
 
@@ -251,7 +286,7 @@ A filter that leaves no rows shows "No runs in this period" in each chart, not a
 In the configured language, briefly: the link; what it shows (how many runs, repositories, period, the abort
 rate and since when markers exist); the portfolio table from section 2 (in a code block), with one sentence on
 what stands out — the slowest or most expensive repository by median, and the one with the most rework —
-only where it has 3 or more runs; that the
+only where it has 3 or more runs; the agent usage's totals by host for the period; that the
 cost is an estimate at API list prices, not the subscription's cost, and the five-hour usage is account-wide
 context; that it is a snapshot as of now, refreshed by `/hga:dashboard refresh` (after new `/hga:issue` runs);
 and that it is private until shared, and whoever can open it can read the attached rows. On a refresh: the

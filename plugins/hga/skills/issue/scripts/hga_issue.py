@@ -70,6 +70,18 @@ Subcommands (GitHub calls go through the `gh` CLI; standard library only):
       `rework_rate` (share of runs with 2 or more review rounds), `first_date`, `last_date`, and with --cost
       `api_cost_usd_est` (sum). Empty cells and runs without a record never count as zeros. `--format text`
       prints it as an aligned table (only with --by).
+  usage [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by host|model|day] [--format text|json|csv]
+      Read-only: the token use and estimated API cost of every agent session on this machine in the period
+      (both days inclusive, in the configured time zone), not only hga runs — Claude Code from its transcripts
+      (`~/.claude/projects`, subagents included, each message id once) and Codex from its rollouts
+      (`$CODEX_HOME/sessions` and `archived_sessions`, default `~/.codex`; each `token_count` event by its difference from the
+      cumulative total before it, at the model of the latest `turn_context`, on its own time, so a session
+      crossing the period's edge counts only its part inside). Rows: `host` (`claude-code` / `codex`), `model`,
+      `day` (empty when --by groups them away), `sessions`, `calls`, `input_tokens` (fresh input, without cache
+      reads: Codex's cached input is subtracted), `cache_read_input_tokens`, `cache_creation_input_tokens`,
+      `output_tokens`, `api_cost_usd_est` (empty for a model without a price, never zero). stderr: unreadable
+      lines skipped (a session still writing), unpriced models, the cost note. A missing log folder gives no
+      rows for its host. Codex's log format is its own, not a documented API.
   status <owner/repo> <n>
       The issue's workflow status: on the project board if one is configured, otherwise from labels.
   status-set <owner/repo> <n> {Todo,"In Progress","In Review",Done}
@@ -957,13 +969,28 @@ def session_files(ids: list[str]) -> tuple[list[Path], list[Path]]:
     return main, subs
 
 
-def read_jsonl(path: Path):
-    with open(path, encoding="utf-8") as fh:
+def read_jsonl(path: Path, bad: Counter | None = None):
+    """The file's JSON lines; an unparsable one (a session still writing) is skipped, and counted in `bad`."""
+    with open(path, encoding="utf-8-sig", errors="replace") as fh:  # a BOM reads like none (#124, #134)
         for line in fh:
+            if not line.strip():
+                continue
             try:
                 yield json.loads(line)
             except json.JSONDecodeError:
-                continue
+                if bad is not None:
+                    bad["lines"] += 1
+
+
+def assistant_usage(o: dict) -> tuple[str, str, dict] | None:
+    """A transcript entry's API response as (message id, model, usage), or None if it is not one."""
+    if not isinstance(o, dict) or o.get("type") != "assistant":
+        return None
+    m = o.get("message") or {}
+    usage, mid, model = m.get("usage"), m.get("id"), m.get("model") or "?"
+    if not usage or not mid or model == "<synthetic>":
+        return None
+    return mid, model, usage
 
 
 def fmt_tokens(n: int) -> str:
@@ -988,12 +1015,10 @@ def count_tokens(files: list[Path], since: datetime | None, until: datetime | No
     per_model: dict[str, Counter] = defaultdict(Counter)
     for f in files:
         for o in read_jsonl(f):
-            if o.get("type") != "assistant":
+            got = assistant_usage(o)
+            if got is None or got[0] in seen:
                 continue
-            m = o.get("message") or {}
-            usage, mid, model = m.get("usage"), m.get("id"), m.get("model") or "?"
-            if not usage or not mid or mid in seen or model == "<synthetic>":
-                continue
+            mid, model, usage = got
             if (since or until) and o.get("timestamp"):
                 t = parse_ts(o["timestamp"])
                 if (since and t < since) or (until and t >= until):
@@ -1569,7 +1594,7 @@ def api_price(model: str) -> tuple[float, float, float, float] | None:
     return tuple(float(entry[k]) for k in PRICE_FIELDS) if entry else None
 
 
-def cost_note() -> str:
+def cost_note(unit: str = "the records are per section") -> str:
     """The cost column's caveat: the providers and dates of the prices that priced the costs so far, the override if
     one of its entries did, and the long-prompt limits of the models among them."""
     p = prices()
@@ -1583,7 +1608,7 @@ def cost_note() -> str:
     if any(prefix.startswith("gpt-") for prefix in p["used"]):
         limits.append("GPT models at their rates for prompts up to 272K tokens")
     if limits:
-        note += "; " + " and ".join(limits) + " (the records are per section, not per request)"
+        note += "; " + " and ".join(limits) + f" ({unit}, not per request)"
     if any(e["_override"] for e in used):
         note += f"; the user's price override {p['override']} applied"
     return note
@@ -1910,6 +1935,236 @@ def cmd_metrics(a) -> int:
             w.writerow({k: ("true" if r[k] else "false") if isinstance(r[k], bool) else r[k] for k in columns})
     else:
         lines = [json.dumps({k: r[k] for k in columns}, ensure_ascii=False) for r in rows]
+        print("[\n" + ",\n".join(lines) + "\n]" if lines else "[]")
+    return 0
+
+
+# --- agent usage on this machine (#151) --------------------------------------------------------
+
+USAGE_BY = ("host", "model", "day")
+USAGE_COLUMNS = ("host", "model", "day", "sessions", "calls", "input_tokens", "cache_read_input_tokens",
+                 "cache_creation_input_tokens", "output_tokens", COST_COLUMN)
+# Codex's cumulative totals (`token_count` events). Its input_tokens include the cached ones.
+CODEX_FIELDS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")
+
+
+def codex_sessions_dir() -> Path:
+    home = os.environ.get("CODEX_HOME")
+    return (Path(home) if home else Path.home() / ".codex") / "sessions"
+
+
+def codex_rollouts() -> list[Path]:
+    """The Codex rollouts: `sessions`, and `archived_sessions` beside it (where Codex moves an archived one)."""
+    sessions = codex_sessions_dir()
+    return [f for d in (sessions, sessions.with_name("archived_sessions")) if d.is_dir()
+            for f in sorted(d.rglob("rollout-*.jsonl"))]
+
+
+def _maybe_in_period(f: Path, since: datetime | None) -> bool:
+    """False for a log last written before the period: none of its events can be inside (logs are appended to)."""
+    return since is None or _file_time(f) >= since
+
+
+def usage_period(since: str | None, until: str | None) -> tuple[datetime | None, datetime | None]:
+    """--since and --until (YYYY-MM-DD, both inclusive) as [start, end) in the configured time zone."""
+    tz = local_tz()
+
+    def midnight(day: str) -> datetime:
+        return datetime.strptime(_day(day), "%Y-%m-%d").replace(tzinfo=tz)
+
+    return (midnight(since) if since else None, midnight(until) + timedelta(days=1) if until else None)
+
+
+def _time_or_none(s) -> datetime | None:
+    try:
+        return parse_ts(s) if isinstance(s, str) and s else None
+    except ValueError:
+        return None
+
+
+def _file_time(path: Path) -> datetime:
+    return datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+
+
+def _in_period(t: datetime, since: datetime | None, until: datetime | None) -> bool:
+    return (since is None or t >= since) and (until is None or t < until)
+
+
+def _usage_add(parts: dict, tz: tzinfo, host: str, model: str, t: datetime, session: str, tok: dict) -> None:
+    key = (host, model, t.astimezone(tz).strftime("%Y-%m-%d"))
+    p = parts.setdefault(key, {"sessions": set(), "calls": 0, **{k: 0 for k in TOKEN_KEYS}})
+    p["sessions"].add(session)
+    p["calls"] += 1
+    for k in TOKEN_KEYS:
+        p[k] += tok.get(k) or 0
+
+
+def claude_usage(parts: dict, tz: tzinfo, since, until, bad: Counter) -> None:
+    """Every Claude Code session's API responses in the period, read as `tokens` reads them: each message id
+    once (a response is written as several lines, and subagent transcripts repeat their parent's)."""
+    if not PROJECTS_DIR.is_dir():
+        return
+    files = sorted(PROJECTS_DIR.glob("*/*.jsonl")) + sorted(PROJECTS_DIR.glob("*/*/subagents/*.jsonl"))
+    seen: set[str] = set()
+    for f in files:
+        if not _maybe_in_period(f, since):
+            continue
+        session = f.parent.parent.name if f.parent.name == "subagents" else f.stem
+        for o in read_jsonl(f, bad):
+            got = assistant_usage(o)
+            if got is None or got[0] in seen:
+                continue
+            mid, model, usage = got
+            seen.add(mid)
+            t = _time_or_none(o.get("timestamp")) or _file_time(f)
+            if _in_period(t, since, until):
+                _usage_add(parts, tz, "claude-code", model, t, session, usage)
+
+
+def _codex_total(info: dict, key: str) -> dict | None:
+    total = info.get(key)
+    if not isinstance(total, dict):
+        return None
+    return {k: int(total.get(k) or 0) for k in CODEX_FIELDS}
+
+
+def codex_usage(parts: dict, tz: tzinfo, since, until, bad: Counter, notes: list[str]) -> None:
+    """Every Codex session's token use in the period, from its rollouts (`$CODEX_HOME/sessions` and
+    `archived_sessions`). A rollout's `token_count` events carry cumulative totals, so each counts by its difference
+    from the previous one (a repeated total adds nothing), at the model of the latest `turn_context` (a model switch
+    splits the session) and on its own time, so a session crossing the period's edge counts only its part inside.
+    The totals start again when one falls, or when an event's total equals its own last turn's use while the one
+    before was not zero. An event already counted in another rollout (the same time and total: a forked or copied
+    session replays its history) counts once. Without a time, an event counts at the session's last activity, and
+    a note says so."""
+    untimed = 0
+    counted: set[tuple] = set()
+    for f in codex_rollouts():
+        if not _maybe_in_period(f, since):
+            continue
+        model, prev, last, events = "?", None, None, []
+        for o in read_jsonl(f, bad):
+            if not isinstance(o, dict):
+                continue
+            t = _time_or_none(o.get("timestamp"))
+            if t and (last is None or t > last):
+                last = t
+            p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
+            if o.get("type") == "turn_context" and isinstance(p.get("model"), str) and p["model"]:
+                model = p["model"]
+            elif o.get("type") == "event_msg" and p.get("type") == "token_count":
+                info = p.get("info") if isinstance(p.get("info"), dict) else {}
+                try:
+                    cur, turn = _codex_total(info, "total_token_usage"), _codex_total(info, "last_token_usage")
+                except (TypeError, ValueError):
+                    bad["lines"] += 1
+                    continue
+                if cur is None:
+                    continue
+                if prev and (any(cur[k] < prev[k] for k in CODEX_FIELDS)
+                             or (cur == turn and cur != prev and any(prev.values()))):
+                    prev = None  # the totals started again: this event's total is new use
+                delta = {k: cur[k] - (prev[k] if prev else 0) for k in CODEX_FIELDS}
+                prev = cur
+                if not any(delta.values()):
+                    continue
+                if t is not None:
+                    mark = (t, tuple(cur.values()))
+                    if mark in counted:
+                        continue
+                    counted.add(mark)
+                events.append((t, model, delta))
+        if not events:
+            continue
+        last = last or _file_time(f)
+        for t, m, d in events:
+            if t is None:
+                untimed += 1
+                t = last
+            if _in_period(t, since, until):
+                _usage_add(parts, tz, "codex", m, t, f.stem, {
+                    "input_tokens": max(d["input_tokens"] - d["cached_input_tokens"], 0),
+                    "cache_read_input_tokens": d["cached_input_tokens"],
+                    "cache_creation_input_tokens": d["cache_write_input_tokens"],
+                    "output_tokens": d["output_tokens"],
+                })
+    if untimed:
+        notes.append(f"{untimed} Codex usage event(s) without a timestamp counted at their session's last activity")
+
+
+def usage_rows(since: datetime | None, until: datetime | None, by: str = "model") -> tuple[list[dict], list[str]]:
+    """The machine's agent usage in [since, until) as rows of USAGE_COLUMNS, one per host (by host), per host and
+    model (by model) or per host, model and day (by day); and the notes for stderr."""
+    parts: dict = {}
+    bad: Counter = Counter()
+    notes: list[str] = []
+    tz = local_tz()  # once: an unknown zone warns once, not per event
+    claude_usage(parts, tz, since, until, bad)
+    codex_usage(parts, tz, since, until, bad, notes)
+    groups: dict = {}
+    unpriced: set[str] = set()
+    for (host, model, day), p in parts.items():
+        key = (host, model if by in ("model", "day") else "", day if by == "day" else "")
+        g = groups.setdefault(key, {"sessions": set(), "calls": 0, **{k: 0 for k in TOKEN_KEYS}, "cost": 0.0})
+        g["sessions"] |= p["sessions"]
+        g["calls"] += p["calls"]
+        for k in TOKEN_KEYS:
+            g[k] += p[k]
+        cost = api_cost(model, p)
+        if cost is None:
+            unpriced.add(model)
+            g["cost"] = None  # a part without a price leaves the row's cost empty, never a partial sum
+        elif g["cost"] is not None:
+            g["cost"] += cost
+    rows = []
+    for (host, model, day), g in sorted(groups.items()):
+        rows.append({"host": host, "model": model, "day": day, "sessions": len(g["sessions"]), "calls": g["calls"],
+                     **{k: g[k] for k in TOKEN_KEYS},
+                     COST_COLUMN: None if g["cost"] is None else round(g["cost"], 6)})
+    if unpriced and by == "host":
+        notes.append("a host's cost is empty when one of its models has no price: --by model shows the priced ones")
+    if bad["lines"]:
+        notes.append(f"{bad['lines']} unreadable line(s) skipped (a session still writing, or a damaged log)")
+    if unpriced:
+        notes.append(f"no price for {', '.join(sorted(unpriced))}: its cost is left empty, not zero "
+                     f"(a price can be added in {user_prices_path()})")
+    return rows, notes
+
+
+def usage_text(rows: list[dict], by: str) -> str:
+    keys = ["host"] + (["model"] if by in ("model", "day") else []) + (["day"] if by == "day" else [])
+    head = keys + ["sessions", "calls", "input", "cache read", "cache write", "output", "cost (API est.)"]
+    body = [[r[k] or "—" for k in keys] + [str(r["sessions"]), str(r["calls"])]
+            + [_fmt_tokens(r[k]) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
+                                           "output_tokens")]
+            + ["—" if r[COST_COLUMN] is None else f"${r[COST_COLUMN]:,.2f}"] for r in rows]
+    widths = [max(len(r[i]) for r in [head, *body]) for i in range(len(head))]
+
+    def fmt(r: list[str]) -> str:
+        return "  ".join(c.ljust(w) if i < len(keys) else c.rjust(w)
+                         for i, (c, w) in enumerate(zip(r, widths))).rstrip()
+
+    return "\n".join([fmt(head), "  ".join("-" * w for w in widths), *map(fmt, body)])
+
+
+def cmd_usage(a) -> int:
+    since, until = usage_period(a.since, a.until)
+    if since and until and until <= since:
+        print("--until is before --since", file=sys.stderr)
+        return 2
+    rows, notes = usage_rows(since, until, a.by)
+    for n in notes:
+        print(f"note: {n}", file=sys.stderr)
+    if rows:
+        print(f"note: {cost_note('the rows are per day and model')}", file=sys.stderr)
+    if a.format == "text":
+        print(usage_text(rows, a.by) if rows else "no usage in the period")
+    elif a.format == "csv":
+        w = csv.DictWriter(sys.stdout, fieldnames=list(USAGE_COLUMNS), lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
+    else:
+        lines = [json.dumps(r, ensure_ascii=False) for r in rows]
         print("[\n" + ",\n".join(lines) + "\n]" if lines else "[]")
     return 0
 
@@ -3653,6 +3908,13 @@ def main(argv: list[str] | None = None) -> int:
                                                         "not a subscription cost")
     p.add_argument("--stale-hours", type=float, default=STALE_HOURS,
                    help="a start marker without its record this long after the start is an aborted run")
+    p = sub.add_parser("usage", help="token use and estimated API cost of every Claude Code and Codex session on "
+                                     "this machine in a period, from their local logs")
+    p.add_argument("--since", help="first day, YYYY-MM-DD")
+    p.add_argument("--until", help="last day, YYYY-MM-DD (inclusive)")
+    p.add_argument("--by", choices=USAGE_BY, default="model", help="one row per host, host and model, or host, "
+                                                                     "model and day")
+    p.add_argument("--format", choices=("json", "csv", "text"), default="text")
     p = sub.add_parser("metrics-start")
     p.add_argument("repo")
     p.add_argument("num", type=int)
@@ -3784,6 +4046,7 @@ def main(argv: list[str] | None = None) -> int:
             "metrics-start": cmd_metrics_start,
             "metrics-record": cmd_metrics_record,
             "metrics": cmd_metrics,
+            "usage": cmd_usage,
             "status": cmd_status,
             "status-set": cmd_status_set,
             "track": cmd_track,

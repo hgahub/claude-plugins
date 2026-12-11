@@ -415,11 +415,20 @@ repository and a last `(all)` line — runs, finished, abort rate, median and p9
 median active time, median and total tokens, median review rounds, the share of runs with 2+ rounds (rework
 rate), first and last start date, and the API-price estimate. It takes the same filters.
 
+`hga_issue.py usage [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by host|model|day] [--format text|json|csv]`
+reads this machine's agent logs, not the knowledge base: every Claude Code session (`~/.claude/projects`,
+subagents included) and every Codex session (`$CODEX_HOME/sessions` and `archived_sessions`, default `~/.codex`) in the period,
+planning work included — rows per host (`claude-code` / `codex`), model and day with sessions, calls, the four
+token fields (Codex's cached input counts as cache reads, not as input) and the API-price estimate (empty for a
+model without a price). A Codex session crossing the period's edge counts only its part inside. Codex's log is
+its own format, not a documented API, so a Codex update can change what it reads.
+
 [`/hga:dashboard`](skills/dashboard/SKILL.md) uploads those rows (CSV) to a claude.ai **Data** artifact (the type was called Dashboard before) as an attached file: tiles,
 lead time per issue by difficulty (without pauses by default — `lead_s` = `wall_s` − `pause_s`, so a machine
 that was off overnight does not count; a filter puts the pauses back), solving speed per week, elapsed by section (stacked), tokens and the cost
 estimate by section and model, review rounds, and the account's five-hour usage as context; filters for the
-repository and the period. The knowledge base stays local, so the dashboard is a snapshot:
+repository and the period. Under the runs, an "Agent usage" section charts `usage --by day` (uploaded as a second
+file): the machine's tokens and cost estimate by host and model per day or week. The knowledge base stays local, so the dashboard is a snapshot:
 [`/hga:dashboard refresh`](skills/dashboard/SKILL.md) uploads new rows. Its link is kept as `dashboard_url` in the machine configuration.
 Whoever can open the dashboard can read the attached rows; it is private until you share it.
 
