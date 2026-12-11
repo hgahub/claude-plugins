@@ -111,7 +111,8 @@ The rows (one table, the `kind` column tells them apart; the schema of the recor
 HGA usage --by day --format csv > "$U"
 ```
 
-One row per host (`claude-code` / `codex`), model and `day`: `sessions`, `calls`, `input_tokens` (without
+One row per host (`claude-code` / `codex`), model and `day`: `sessions` (active that day: summed over days it
+becomes session-days), `calls`, `input_tokens` (without
 cache reads), `cache_read_input_tokens`, `cache_creation_input_tokens`, `output_tokens`, `api_cost_usd_est`
 (empty for a model without a price). It reads this machine's local logs — every Claude Code and Codex
 session, not only hga runs — so it has no repository and never adds to the run rows. Show its stderr lines too
@@ -272,8 +273,10 @@ From top to bottom:
    by host. A stacked bar chart per day — per week (Monday-based) when the period spans more than 31 days —
    stacked by host and model (one color per model, as in item 6), with a toggle between tokens (the four token
    fields added up) and `api_cost_usd_est`; every day or week of the period has a slot. A table by host and
-   model: sessions, calls, the four token fields, the cost estimate ("—" when unpriced, never $0). Tooltips:
-   the day or week, host, model, sessions, the four token fields and the cost. Its cost note sits beside it.
+   model: **session-days**, calls, the four token fields, the cost estimate ("—" when unpriced, never $0).
+   Tooltips: the day or week, host, model, the sessions (a day) or session-days (a week), the four token fields
+   and the cost. A row's `sessions` counts the sessions active that day: a session that runs over two days is in
+   both rows, so a sum over days is session-days, never labeled "sessions". Its cost note sits beside it.
    No rows in the period: "No agent usage in this period".
 
 A filter that leaves no rows shows "No runs in this period" in each chart, not an empty axis.

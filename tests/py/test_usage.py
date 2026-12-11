@@ -188,6 +188,15 @@ def test_logs_last_written_before_the_period_are_not_read(hga, homes):
     assert hga.usage_rows(*hga.usage_period(DAY1, None), "day")[0] == []
 
 
+def test_a_session_over_two_days_is_one_session_by_model_and_one_per_day_by_day(hga, homes):
+    _projects, codex = homes
+    jsonl(codex / "sessions" / "rollout-a.jsonl", [
+        codex_turn("gpt-6.2-sol", ts(DAY1, 23)), codex_count(ts(DAY1, 23, 30), 100, 0, 10),
+        codex_count(ts(DAY2, 0, 30), 200, 0, 20)])
+    assert hga.usage_rows(None, None, "model")[0][0]["sessions"] == 1
+    assert [r["sessions"] for r in hga.usage_rows(None, None, "day")[0]] == [1, 1]
+
+
 def test_a_model_switch_splits_the_session(hga, homes):
     _projects, codex = homes
     jsonl(codex / "sessions" / "rollout-a.jsonl", [
@@ -273,5 +282,7 @@ def test_the_dashboard_charts_the_usage_rows_beside_the_runs(hga):
     for col in ("sessions", "calls", "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
                 "output_tokens", "api_cost_usd_est", "day"):
         assert col in hga.USAGE_COLUMNS and f"`{col}`" in skill, col
+    # day rows count a session once per day it was active: the page sums them only as session-days
+    assert "**session-days**" in skill and 'never labeled "sessions"' in skill
     # the run rows are unchanged: the metrics file and its dataset stay as they were
     assert 'HGA metrics --cost --format csv > "$F"' in skill and "datasets/hga_metrics" in skill
