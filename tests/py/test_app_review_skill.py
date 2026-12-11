@@ -586,3 +586,37 @@ def test_agent_instructions_repeat_without_differences(tmp_path, gitenv):
     reports = [json.loads((repo / p).read_text(encoding="utf-8")) for p in paths]
     assert rv.repeat(reports)["deterministic_differences"] == []
     assert len({json.dumps(by_id(r)["support.agent_instructions"], sort_keys=True) for r in reports}) == 1
+
+
+def test_agent_instructions_in_dot_claude_count(tmp_path, gitenv):
+    # Review finding: Claude Code also reads .claude/CLAUDE.md.
+    repo = make_repo(tmp_path / "r", dict(APP, **{".claude/CLAUDE.md": AGENTS_MD}))
+    rec = by_id(rv.scan(repo, "en", use_tools=False))["support.agent_instructions"]
+    assert rec["status"] == "ok" and [e["path"] for e in rec["evidence"]] == [".claude/CLAUDE.md"]
+
+
+@pytest.mark.parametrize("files", [{"agents.md": AGENTS_MD}, {"Claude.md": AGENTS_MD}, {"AGENTS.md": "  \n"}])
+def test_agent_instructions_need_the_exact_name_and_content(tmp_path, gitenv, files):
+    # Review findings: the agents load these by exact name; an empty file tells them nothing.
+    rec = by_id(rv.scan(make_repo(tmp_path / "r", dict(APP, **files)), "en", use_tools=False))["support.agent_instructions"]
+    assert rec["status"] == "failed"
+
+
+def test_agent_instructions_symlink_counts_only_inside_the_repository(tmp_path, gitenv):
+    # Review finding: a tracked link can point anywhere on the host; the step-3 agent would then read that file.
+    outside = tmp_path / "host-notes.md"
+    outside.write_text(AGENTS_MD, encoding="utf-8")
+    inside = tmp_path / "in"
+    inside.mkdir()
+    (inside / "AGENTS.md").write_text(AGENTS_MD, encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    try:
+        os.symlink("AGENTS.md", inside / "CLAUDE.md")
+        os.symlink(outside, out / "AGENTS.md")
+    except (OSError, NotImplementedError):
+        pytest.skip("symbolic links are not available")
+    rec = by_id(rv.scan(make_repo(inside, APP), "en", use_tools=False))["support.agent_instructions"]
+    assert rec["status"] == "ok" and [e["path"] for e in rec["evidence"]] == ["AGENTS.md", "CLAUDE.md"]
+    rec = by_id(rv.scan(make_repo(out, APP), "en", use_tools=False))["support.agent_instructions"]
+    assert rec["status"] == "failed" and "not readable: AGENTS.md" in rec["summary"]
