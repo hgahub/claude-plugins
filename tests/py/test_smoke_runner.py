@@ -524,3 +524,10 @@ def test_a_check_that_does_not_finish_keeps_the_hosts_output(smoke, setup, monke
     assert t.startswith("check did not finish") and t.splitlines()[-1] == "done"
     assert smoke.failure_tail("check did not finish: timed out", "", "host err", "HOST OUTPUT").endswith(
         "host err\nHOST OUTPUT")
+
+
+def test_a_cmd_shim_refusal_says_what_to_change(smoke, tmp_path):
+    exe = ["C:/npm/claude.cmd"]
+    assert smoke.shim_unsafe(exe, ["-m", "a&b", "p"]).endswith("change it (the model's name: --model)")
+    assert "--scratch" in smoke.shim_unsafe(exe, [str(tmp_path / "R&D"), "p"])
+    assert smoke.shim_unsafe(exe, ["x", "a|b"]).endswith("rephrase the prompt")

@@ -376,8 +376,13 @@ def shim_unsafe(exe: list[str], args: list[str]) -> str | None:
     for i, arg in enumerate(args):
         bad = next((c for c in SHIM_UNSAFE if c in arg), None)
         if bad is not None:
-            where = "the prompt" if i == len(args) - 1 else f"the argument {arg!r}"
-            return f"{exe[-1]} runs through cmd.exe, which would rewrite the {bad!r} character in {where}: rephrase it"
+            if i == len(args) - 1:
+                where, fix = "the prompt", "rephrase the prompt"
+            elif os.path.isabs(arg):
+                where, fix = f"the path {arg!r}", "move the folder (a run's folders: --scratch)"
+            else:
+                where, fix = f"the argument {arg!r}", "change it (the model's name: --model)"
+            return f"{exe[-1]} runs through cmd.exe, which would rewrite the {bad!r} character in {where}: {fix}"
     return None
 
 
