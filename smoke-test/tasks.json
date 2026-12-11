@@ -5,7 +5,7 @@
     "prompt": "Use the hga:knowledge skill to write down this verified finding as a note about the application tiny-app: tiny-app keeps its items in todo.json in the current folder (verified today by reading todo.py, its STORE constant). Knowledge base only, no GitHub: do not commit, push or pull, and do not run git in the knowledge base. Do not ask questions; finish without waiting for input.",
     "fixture": "tiny-app",
     "kb": "kb-minimal",
-    "check": ["{python}", "{checks}", "knowledge-note", "--contains", "todo.json", "--fixture", "kb-minimal"]
+    "check": ["{python}", "{checks}", "knowledge-note", "--contains", "todo.json", "--fixture", "kb-minimal", "--fixtures", "{fixtures}"]
   },
   {
     "id": "app-review",
