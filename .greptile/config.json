@@ -1,0 +1,48 @@
+{
+  "autoReview": [],
+  "strictness": 2,
+  "commentTypes": [
+    "logic",
+    "syntax"
+  ],
+  "autoApprove": {
+    "enabled": false
+  },
+  "instructions": "Prioritize reproducible regressions and missing acceptance criteria. Cite a concrete input, code path and effect. Distinguish source inspection from tests actually executed. Check support for Python 3.9 through 3.15, Windows and POSIX.",
+  "rules": [
+    {
+      "id": "evidence",
+      "scope": [
+        "plugins/hga/skills/app-review/**"
+      ],
+      "rule": "Flag passes based on missing checks, stale files, inconsistent command receipts or empty test runs. Check offline report compatibility and agreement across CLI, HTML and comparison.",
+      "severity": "high"
+    },
+    {
+      "id": "public-data",
+      "scope": [
+        "site/**"
+      ],
+      "rule": "Only allowlisted public fields may enter a link after consent. Raw reports, repository identifiers, excerpts and commands must stay local. Keep developer claims separate from observed behavior.",
+      "severity": "high"
+    },
+    {
+      "id": "completion",
+      "scope": [
+        "plugins/hga/skills/issue/**",
+        "plugins/hga/hooks/**"
+      ],
+      "rule": "Flag completion without current-head evidence or with conflicting criteria. Distinguish explicit maintainer exceptions from verified completion.",
+      "severity": "high"
+    },
+    {
+      "id": "host-contract",
+      "scope": [
+        "plugins/hga/skills/**",
+        "plugins/hga/.codex-plugin/**"
+      ],
+      "rule": "Check that SKILL.md examples, scripts, schemas and examples agree on paths, flags, approvals and available tools across Codex and Claude Code.",
+      "severity": "medium"
+    }
+  ]
+}
