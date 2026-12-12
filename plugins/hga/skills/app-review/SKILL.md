@@ -85,7 +85,7 @@ for this skill: it needs no configuration and no knowledge base.
    language the user writes in (`en` and `hu` have a translated report interface; other languages fall back to an
    English interface, with your texts in that language). The catalog's titles stay English: they are the stable
    question of each `check_id`.
-2. **Scan.** `REV scan <repo> -o W/scan.json --language <lang>`. It decides the catalog's `script` checks from the
+2. **Scan.** `REV scan <repo> --strict -o W/scan.json --language <lang>`. It decides the catalog's `script` checks from the
    tracked files and the git history, and the `tool` checks with the installed analyzers; its output lists which
    analyzers it found, with their versions. Tell the user which analyzers were missing and how to install them
    (from the records' reasons) — do not install them. If it notes that tracked files differ from the commit, say
@@ -107,9 +107,9 @@ for this skill: it needs no configuration and no knowledge base.
    benchmark commands (it runs nothing). Show the list and what running means (each runs once, in the
    repository, with a timeout; it may take minutes and may write build output or caches into ignored folders; the
    app is not started), and ask with `AskUserQuestion`: run all (recommended) / choose / run none. For each
-   approved one: `REV run <repo> --timeout 900 -- <command>`, the command exactly as listed; its JSON is the
+   approved one: `REV run <repo> --timeout 900 --receipt W/run-N.json -- <command>`, a fresh N per command, the command exactly as listed; its JSON is the
    evidence item, as printed. `run` takes only a listed command; one the user names themself (a test command
-   the listing missed) goes with `--other`, after the same approval. Whatever its source, a command that would
+   the listing missed) goes with `--other --kind test` (or `build` or `bench`), after the same approval. Whatever its source, a command that would
    start the app is refused.
    - test → `functionality.tests_pass` (summary: the counts from the output) and `performance.tests_duration`;
      build → `functionality.build_succeeds`; benchmark → `performance.benchmarks_run`.
@@ -142,12 +142,26 @@ for this skill: it needs no configuration and no knowledge base.
    records in the catalog's order, fills every check nobody recorded as `not_assessed` (and lists them), masks every
    string, and validates with the engine. Exit 1: fix `W/agent.json` as each error says and assemble again, until 0
    errors. (`ENGINE validate W/report.json` gives the same verdict.)
-8. **Publish.** `REV publish W/report.json --repo <repo>` writes `.hga/app-review/<date>-<short sha>.json` and
+8. **Publish.** `REV publish W/report.json --repo <repo> --strict --scan W/scan.json` with one
+   `--receipt W/run-N.json` per recorded command checks the local evidence before writing. It writes `.hga/app-review/<date>-<short sha>.json` and
    `.html` (a `-2`, `-3` suffix when a run on the same day and commit already wrote one), prints each dimension's
    level, and compares with the newest earlier valid report of the same repository in that folder: the counts of
    new, fixed and unchanged findings, the other status changes (for example `not_assessed` → `informational`),
    and the `check_id`s of the new, fixed and changed ones (the HTML shows the whole comparison). It prints the
    two files' absolute paths.
+   - Receipts are local consistency checks. Use only your own untouched scan and receipt files. They are
+     unsigned and do not authenticate the publisher, the truth of an excerpt or a distributed binary.
+   - Strict mode fingerprints HEAD, the index and tracked working files before and after each run. Keep
+     untracked evidence out. Installed licences outside that fingerprint stay unassessed. Strict snapshots
+     do not support submodules. If files changed, stop and explain why a new scan is needed.
+   - A test pass or duration needs nonzero counts recognizable in the masked output tail (pytest, Rust,
+     TAP or successful unittest summaries). With a matching receipt, report a confirmed empty suite or
+     a test command that fails during collection or compilation as `failed` for `functionality.tests_pass`.
+     Leave duration unassessed when no tests ran. Missing tools or dependencies remain `not_assessed`.
+     For unsupported output report the limitation as `not_assessed`
+     with a reason and no unsupported evidence. Never fabricate counts, retry an unapproved command or
+     downgrade to offline publication to bypass a mismatch. Historical reports may still be read offline
+     using `ENGINE validate` and `ENGINE render`. This cannot establish provenance.
 9. **Check the repository.** `git -C <repo> status --porcelain` must equal the before-state apart from
    `.hga/` (untracked), and `HEAD` must be unchanged — nothing committed. If a command in step 4 changed a tracked
    file, tell the user which; do not restore it yourself.
