@@ -730,6 +730,31 @@ def test_strict_large_lockfile_keeps_osv_finding(tmp_path, gitenv, monkeypatch):
     assert "package-lock.json" in ev["output"] and "CVE-2024-0001" in ev["output"]
 
 
+def test_strict_unreadable_file_keeps_secret_finding(tmp_path, gitenv, monkeypatch):
+    repo = make_repo(tmp_path / "r", {"bundle.js": "x\n" * (rv.MAX_TEXT_BYTES // 2 + 10), "app.py": "a = 1\nb = 2\n"})
+    monkeypatch.setattr(rv.shutil, "which", lambda name: name if name == "gitleaks" else None)
+
+    def capture(cmd, **kwargs):
+        if "version" in cmd:
+            return 0, "8.21.2", "", 0
+        leaks = [{"File": "bundle.js", "StartLine": 5, "RuleID": "generic-api-key"},
+                 {"File": "app.py", "StartLine": 2, "RuleID": "generic-api-key"}]
+        Path(cmd[cmd.index("--report-path") + 1]).write_text(json.dumps(leaks), encoding="utf-8")
+        return 1, "", "", 0.5
+
+    monkeypatch.setattr(rv, "run_capture", capture)
+    scan = rv.scan(repo, "en", strict=True)
+    report, errors, _ = rv.assemble(scan, [])
+    assert not errors
+    assert not rv.strict_errors(repo, report, scan, [])
+    row = by_id(report)["security.secrets_in_code"]
+    assert row["status"] == "failed" and "in 2 tracked file(s)" in row["summary"]
+    small, large = row["evidence"]
+    assert (small["kind"], small["path"], small["line"]) == ("file", "app.py", 2)
+    assert large["kind"] == "command" and large["command"].startswith("gitleaks ") and large["exit_code"] == 1
+    assert large["output"] == "bundle.js:5: generic-api-key (value masked)"
+
+
 def test_strict_scan_distinguishes_listing_and_untracked_dependencies(tmp_path, gitenv):
     repo = make_repo(tmp_path / "r", {"test_empty.py": "", "README.md": "# example\n"})
     package = repo / "node_modules" / "example" / "package.json"

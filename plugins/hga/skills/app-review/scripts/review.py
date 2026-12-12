@@ -844,7 +844,7 @@ def scan_secrets(ctx: dict, c: dict, tools: dict, cat: dict) -> dict:
         except ValueError:
             return tool_failed(c, tool, ver, shown, code, "the JSON report could not be read")
     files = set(ctx["files"])
-    hits = []
+    found = []
     for leak in leaks if isinstance(leaks, list) else []:
         rel = str(leak.get("File", ""))
         try:
@@ -855,10 +855,16 @@ def scan_secrets(ctx: dict, c: dict, tools: dict, cat: dict) -> dict:
         rel = rel[2:] if rel.startswith("./") else rel
         if rel not in files:
             continue  # untracked (node_modules, build output) or the review's own folder
-        hits.append(ev_file(rel, int(leak.get("StartLine") or 1), f"{leak.get('RuleID', 'secret')} (value masked)"))
-    hits.sort(key=lambda e: (e["path"], e["line"]))
+        found.append((rel, max(1, int(leak.get("StartLine") or 1)), f"{leak.get('RuleID', 'secret')} (value masked)"))
+    found.sort()
+    # Gitleaks also scans tracked files beyond our text limit or binaries. In strict mode cite its
+    # result for those instead of a line the verifier cannot inspect.
+    lines = {path: len(text.splitlines()) for path, text in ctx["texts"] if text} if ctx.get("strict") else None
+    hits = [ev_file(rel, n, what) if lines is None or n <= lines.get(rel, 0) else
+            {"kind": "command", "command": shown, "exit_code": code, "duration_s": round(secs, 1),
+             "output": f"{rel}:{n}: {what}"} for rel, n, what in found]
     if hits:
-        return record(c, "failed", f"{tool} reports {len(hits)} secret(s) in {len({h['path'] for h in hits})} "
+        return record(c, "failed", f"{tool} reports {len(hits)} secret(s) in {len({rel for rel, _, _ in found})} "
                       "tracked file(s); the values are not copied." + config_note(ctx, tool), hits, tool=tool, tool_version=ver)
     ev = {"kind": "command", "command": shown, "exit_code": code, "duration_s": round(secs, 1),
           "output": "no secret in the tracked files"}
