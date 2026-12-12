@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>HGA · App Reviews</title>
+    <meta
+      name="description"
+      content="See what an app review checked, what the developer says, and what remains unknown."
+    />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.mjs"></script>
+  </head>
+  <body>
+    <header>
+      <nav>
+        <a href="#home" class="brand"
+          ><svg aria-hidden="true" width="32" height="32" viewBox="0 0 32 32">
+            <rect width="32" height="32" rx="8" fill="#074d42" />
+            <path d="M8 8v16M24 8v16M8 16h6l4-5m0 10 6-5" fill="none" stroke="#cbf578" stroke-width="3.5" />
+          </svg>
+          HGA <span>App Reviews</span></a
+        >
+        <div class="links">
+          <a href="#example">Example</a><a href="#method">Method</a
+          ><a href="#share" class="btn">Share a review</a>
+        </div>
+      </nav>
+    </header>
+    <main id="main" tabindex="-1">
+      <section id="home">
+        <div class="hero">
+          <div>
+            <div class="overline"><i></i> App transparency</div>
+            <h1>Know what you’re installing.</h1>
+            <p class="intro">
+              Look beyond the store listing. See what an app collects, what the developer checked and how easy
+              it is to leave.
+            </p>
+            <div class="actions">
+              <a class="btn" href="#example">Read an example <b>↗</b></a
+              ><a href="#share" class="plain">Create a share link</a>
+            </div>
+          </div>
+          <div class="stage">
+            <a class="sheet" href="#example">
+              <div class="small"><strong>Example review</strong> <span>HGA 1.5.0</span></div>
+              <div class="app">
+                <span class="icon">✓</span>
+                <div>
+                  <h2>Tiny App</h2>
+                  Local task list · demo
+                </div>
+              </div>
+              <div class="row">Marketing data <em>Unknown</em></div>
+              <div class="row">Test run <em class="pass">Reported passing</em></div>
+              <div class="row">Error handling <em class="fail">Gap reported</em></div>
+              <div class="row">Account deletion <em>No account¹</em></div>
+              <div class="small">¹ Developer statement <b>↗</b></div></a
+            >
+          </div>
+        </div>
+        <div class="band">
+          <div>
+            <strong>01</strong>
+            <h3>What was checked?</h3>
+            <p>Inspect a specific version across five topics, from tracking libraries to data export.</p>
+          </div>
+          <div>
+            <strong>02</strong>
+            <h3>Who made the claim?</h3>
+            <p>Read the HGA results separately from the developer’s own answers about data use.</p>
+          </div>
+          <div>
+            <strong>03</strong>
+            <h3>What’s still unknown?</h3>
+            <p>Missing checks stay visible. A passing test says little about crashes on your device.</p>
+          </div>
+        </div>
+      </section>
+      <section id="share" class="page" hidden>
+        <div class="overline">For developers</div>
+        <h1>Share a review</h1>
+        <p>
+          Run <code>$hga:app-review</code> in Codex or <code>/hga:app-review</code> in Claude Code on your own
+          checkout. Pick the JSON from <code>.hga/app-review/</code>.
+          <a href="https://github.com/hgahub/hga-plugins#install">Installation guide</a>
+        </p>
+        <form id="builder">
+          <label
+            >Local HGA JSON · up to 5 MB<input required type="file" id="file" accept=".json,application/json"
+          /></label>
+          <div class="pair">
+            <label>Public app name<input required maxlength="60" id="name" placeholder="Tiny App" /></label
+            ><label>App version<input required id="version" maxlength="24" placeholder="1.0.0" /></label>
+          </div>
+          <h3>Optional developer statements</h3>
+          <p>Use Unknown if none of the options tells the whole story.</p>
+          <div id="questions"></div>
+          <button>Preview disclosure</button>
+          <p role="alert" id="error"></p>
+        </form>
+      </section>
+      <section id="reader" class="page" hidden>
+        <div id="kind" class="overline"></div>
+        <h1 id="appName"></h1>
+        <p id="meta"></p>
+        <aside>
+          <strong>Developer supplied · unverified</strong><br />Anyone can edit this link. HGA has not
+          verified the publisher, the report or the installed build. Ask the developer for supporting
+          evidence.
+        </aside>
+        <h2>Developer statements</h2>
+        <div id="statements"></div>
+        <h2>Selected HGA results</h2>
+        <p id="scope"></p>
+        <div id="topics"></div>
+        <div id="approval" hidden>
+          <h2>Before sharing</h2>
+          <p>
+            The link contains the public fields above. It can be copied, edited, saved in browser history or
+            forwarded. You cannot revoke it. Keep private details out of the name and version.
+          </p>
+          <label class="consent"
+            ><input type="checkbox" id="agree" /> I own this app or have permission to share these fields
+            publicly.</label
+          >
+          <button id="copy" disabled>Create and copy link</button> <a class="plain" href="#share">Edit</a>
+          <input id="url" aria-label="Share link" readonly hidden />
+          <p id="feedback" role="status"></p>
+        </div>
+        <p><a href="#method">How to interpret these results</a></p>
+      </section>
+      <section id="method" class="page" hidden>
+        <div class="overline">Method &amp; limits</div>
+        <h1>Read the evidence carefully.</h1>
+        <h2>What a link contains</h2>
+        <p>
+          The developer picks a report and supplies an app name, release version and optional answers. The
+          browser extracts the report date, HGA version and twelve check statuses. Missing and informational
+          results appear as unknown. Report text, repository details, code and command output are excluded.
+        </p>
+        <h2>What it cannot prove</h2>
+        <p>
+          A review describes a checkout. A store build can differ. The app may change after the review. No
+          publisher identity, test output or runtime traffic is authenticated here. These links are
+          self-reports, not certifications.
+        </p>
+        <h2>Where your data goes</h2>
+        <p>
+          The file stays in this tab. The link encodes the public fields after the # sign. Browsers do not
+          send that fragment to the web server when opening the page. Recipients, extensions and messaging
+          apps may see the entire link. Cloudflare serves the page and receives normal web requests. This site
+          uses no analytics or cookies of its own.
+        </p>
+        <h2>Explore the workflow</h2>
+        <ul>
+          <li><a href="https://youtu.be/PjG8Qn52Rk0">Watch the one-minute HGA demo</a></li>
+          <li>
+            <a href="https://gbor517420.substack.com/p/from-idea-to-reviewed-pull-request"
+              >From idea to reviewed pull request · Substack</a
+            >
+          </li>
+          <li>
+            <a href="https://medium.com/@hga.posta/how-i-make-claude-code-show-what-it-checked-20e4121392dd"
+              >How I make Claude Code show what it checked · Medium</a
+            >
+          </li>
+        </ul>
+      </section>
+      <section id="invalid" class="page" hidden>
+        <h1>Link unavailable</h1>
+        <p>This link is incomplete or uses an unsupported format. Ask the developer for a new one.</p>
+        <a class="btn" href="#home">Return home</a>
+      </section>
+    </main>
+    <footer>
+      <span>HGA App Reviews · Pilot</span>
+      <div>
+        <a href="#method">Method &amp; privacy</a><a href="https://github.com/hgahub/hga-plugins">GitHub</a
+        ><a href="https://www.youtube.com/@GaborHeizer">YouTube</a><a href="https://x.com/GHeizer18469">X</a>
+      </div>
+    </footer>
+  </body>
+</html>
