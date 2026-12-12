@@ -886,6 +886,7 @@ def scan_vulns(ctx: dict, c: dict, tools: dict, cat: dict) -> dict:
     except ValueError:
         return tool_failed(c, tool, ver, shown, code, "the JSON output could not be read")
     hits, npkg, ids = [], 0, set()
+    readable = {path for path, text in ctx["texts"] if text} if ctx.get("strict") else None
     for res in data.get("results") or []:
         src = str((res.get("source") or {}).get("path", ""))
         try:
@@ -902,7 +903,14 @@ def scan_vulns(ctx: dict, c: dict, tools: dict, cat: dict) -> dict:
             p = pkg.get("package") or {}
             lines.append(f"{p.get('name')}@{p.get('version')}: {', '.join(sorted(vulns)[:5])}")
         if lines and rel:
-            hits.append(ev_file(rel, 1, "; ".join(lines[:10])))
+            finding = ev_file(rel, 1, "; ".join(lines[:10]))
+            # OSV can read tracked lockfiles beyond our text limit. Cite its result
+            # without claiming that the verifier can inspect line 1.
+            if readable is not None and rel in ctx["tracked_set"] and rel not in readable:
+                hits.append({"kind": "command", "command": shown, "exit_code": code,
+                             "duration_s": round(secs, 1), "output": f"{rel}: {finding['excerpt']}"})
+            else:
+                hits.append(finding)
     if npkg:
         return record(c, "failed", f"OSV-Scanner reports {len(ids)} known vulnerability(ies) in {npkg} package(s)."
                       + config_note(ctx, tool),
@@ -1364,8 +1372,15 @@ def command_problem(rec: dict, ev: dict, receipts: list, fingerprint: str) -> Op
         return "invalid duration"
     if kind == "test":
         counts = test_counts(ev.get("output", ""))
-        if not counts or counts != receipt.get("counts") or not sum(counts.values()):
-            return "missing, empty or inconsistent test counts"
+        if "counts" not in receipt or counts != receipt["counts"]:
+            return "missing or inconsistent test counts"
+        if not counts or not sum(counts.values()):
+            # A failed collection or compilation can preclude any test summary.
+            # It proves neither successful execution nor a suite duration.
+            if (cid == "functionality.tests_pass" and rec["status"] == "failed"
+                    and ev["exit_code"] not in (126, 127) and (counts or ev["exit_code"] != 0)):
+                return None
+            return "missing or empty test counts"
         if (cid == "functionality.tests_pass" and rec["status"] == "failed"
                 and not counts["failed"] and ev["exit_code"] == 0):
             return "a clean test result contradicts the failure"

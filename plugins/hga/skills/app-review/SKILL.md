@@ -154,8 +154,11 @@ for this skill: it needs no configuration and no knowledge base.
    - Strict mode fingerprints HEAD, the index and tracked working files before and after each run. Keep
      untracked evidence out. Installed licences outside that fingerprint stay unassessed. Strict snapshots
      do not support submodules. If files changed, stop and explain why a new scan is needed.
-   - Test evidence needs nonzero counts recognizable in the masked output tail (pytest, Rust, TAP or
-     successful unittest summaries). For unsupported output report the limitation as `not_assessed`
+   - A test pass or duration needs nonzero counts recognizable in the masked output tail (pytest, Rust,
+     TAP or successful unittest summaries). With a matching receipt, report a confirmed empty suite or
+     a test command that fails during collection or compilation as `failed` for `functionality.tests_pass`.
+     Leave duration unassessed when no tests ran. Missing tools or dependencies remain `not_assessed`.
+     For unsupported output report the limitation as `not_assessed`
      with a reason and no unsupported evidence. Never fabricate counts, retry an unapproved command or
      downgrade to offline publication to bypass a mismatch. Historical reports may still be read offline
      using `ENGINE validate` and `ENGINE render`. This cannot establish provenance.

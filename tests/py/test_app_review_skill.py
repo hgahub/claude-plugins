@@ -682,6 +682,54 @@ def test_strict_cli_matches_command_receipts_and_counts(tmp_path, gitenv):
     assert len(list((repo / ".hga/app-review").glob("*.html"))) == 1
 
 
+@pytest.mark.parametrize("code,output", [
+    (5, "no tests ran in 0.04s"), (1, "compilation failed"), (0, "0 passed"),
+])
+def test_strict_failed_run_without_tests(code, output):
+    ev = {"kind": "command", "command": "test", "exit_code": code, "duration_s": 1, "output": output}
+    receipt = {"snapshot": "head", "kind": "test", "result": ev, "counts": rv.test_counts(output)}
+    rec = {"check_id": "functionality.tests_pass", "status": "failed"}
+    assert rv.command_problem(rec, ev, [receipt], "head") is None
+    assert rv.command_problem(rec, ev, [receipt], "stale")
+    assert rv.command_problem(rec, ev, [dict(receipt, counts={"passed": 1, "failed": 0})], "head")
+    assert rv.command_problem(dict(rec, status="ok"), ev, [receipt], "head")
+    assert rv.command_problem(dict(rec, check_id="performance.tests_duration", status="ok"), ev, [receipt], "head")
+
+
+@pytest.mark.parametrize("code,output", [
+    (0, "unknown summary"), (0, "4 passed"), (127, "command not found"), (126, "permission denied"),
+])
+def test_strict_rejects_unsupported_test_failure(code, output):
+    ev = {"kind": "command", "command": "test", "exit_code": code, "duration_s": 1, "output": output}
+    receipt = {"snapshot": "head", "kind": "test", "result": ev, "counts": rv.test_counts(output)}
+    rec = {"check_id": "functionality.tests_pass", "status": "failed"}
+    assert rv.command_problem(rec, ev, [receipt], "head")
+
+
+def test_strict_large_lockfile_keeps_osv_finding(tmp_path, gitenv, monkeypatch):
+    repo = make_repo(tmp_path / "r", {"package-lock.json": "{}" + " " * rv.MAX_TEXT_BYTES})
+    monkeypatch.setattr(rv.shutil, "which", lambda name: name if name == "osv-scanner" else None)
+
+    def capture(cmd, **kwargs):
+        if "--version" in cmd:
+            return 0, "2.0.1", "", 0
+        assert (Path(cmd[4]) / "package-lock.json").stat().st_size > rv.MAX_TEXT_BYTES
+        result = {"source": {"path": "package-lock.json"}, "packages": [
+            {"package": {"name": "example", "version": "1"}, "vulnerabilities": [{"id": "CVE-2024-0001"}]}]}
+        return 1, json.dumps({"results": [result]}), "", 1.2
+
+    monkeypatch.setattr(rv, "run_capture", capture)
+    scan = rv.scan(repo, "en", strict=True)
+    report, errors, _ = rv.assemble(scan, [])
+    assert not errors
+    assert not rv.strict_errors(repo, report, scan, [])
+    row = by_id(report)["security.dependency_vulnerabilities"]
+    ev, = row["evidence"]
+    assert row["status"] == "failed" and ev["kind"] == "command"
+    assert ev["command"].startswith("osv-scanner ") and ev["exit_code"] == 1
+    assert "package-lock.json" in ev["output"] and "CVE-2024-0001" in ev["output"]
+
+
 def test_strict_scan_distinguishes_listing_and_untracked_dependencies(tmp_path, gitenv):
     repo = make_repo(tmp_path / "r", {"test_empty.py": "", "README.md": "# example\n"})
     package = repo / "node_modules" / "example" / "package.json"
