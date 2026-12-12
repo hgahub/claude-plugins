@@ -242,7 +242,7 @@ def record(check: dict, status: str, summary: Optional[str] = None, evidence: Op
         r["summary"] = summary
     if reason:
         r["reason"] = reason
-    r.update({k: v for k, v in extra.items() if v})
+    r.update({k: v for k, v in extra.items() if v or k == "applicable"})
     return r
 
 
@@ -323,7 +323,7 @@ def check_lockfile(ctx: dict, c: dict) -> dict:
     relevant = [f for f in ctx["files"] if base(f) in LOCKFILES and not vendored(f)
                 and declares_dependencies(ctx["repo"], f)]
     if not relevant:
-        return record(c, "not_assessed", reason="No tracked manifest that declares dependencies in an ecosystem with "
+        return record(c, "not_assessed", applicable=False, reason="No tracked manifest that declares dependencies in an ecosystem with "
                       "a lockfile: there is nothing to lock.")
     missing = []
     for m in relevant:
@@ -1127,7 +1127,7 @@ DEFAULT_REASON = {
     "script": "The scan did not decide this check.",
     "tool": "The scan did not decide this check.",
 }
-AGENT_KEYS = {"check_id", "status", "summary", "evidence", "confidence", "reason", "fix", "fix_prompt", "tool",
+AGENT_KEYS = {"applicable", "check_id", "status", "summary", "evidence", "confidence", "reason", "fix", "fix_prompt", "tool",
               "tool_version"}
 
 
@@ -1169,12 +1169,14 @@ def assemble(scan_data: dict, agent: list, language: Optional[str] = None) -> tu
         out = {"dimension": c["dimension"], "check_id": cid, "title": c["title"], "severity": c["severity"],
                "status": r.get("status"), "evidence_type": c["evidence_type"], "evidence": r.get("evidence") or [],
                "confidence": r.get("confidence") or ("high" if c["decided_by"] in ("script", "tool") else "medium")}
+        if "applicable" in r:
+            out["applicable"] = r["applicable"]
         for key in ("summary", "tool", "tool_version", "reason", "fix", "fix_prompt"):
             if r.get(key):
                 out[key] = r[key]
         if out["status"] == "failed" and not out.get("fix"):
             out["fix"] = c["fix"]
-        if out["status"] == "not_assessed" and not out.get("reason"):
+        if out["status"] == "not_assessed" and "applicable" not in out and not out.get("reason"):
             out["reason"] = DEFAULT_REASON[c["decided_by"]]
         checks.append(out)
     header = dict(scan_data["header"])
@@ -1227,7 +1229,7 @@ def publish(report_path: str, repo: Path, use_previous: bool = True) -> dict:
     with open(html_path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(engine.render(report, prev[1] if prev else None))
     result = {"json": json_path.relative_to(repo).as_posix(), "html": html_path.relative_to(repo).as_posix(),
-              "levels": engine.levels(report), "previous": None}
+              "levels": engine.levels(report), "coverage": engine.coverage(report), "previous": None}
     if prev:
         cmp = engine.compare(prev[1], report)
         result["previous"] = {"file": prev[0].relative_to(repo).as_posix(),
@@ -1386,7 +1388,7 @@ def main(argv: Optional[list] = None) -> int:
             root = repo_root(a.repo)
             print(f"wrote {(root / res['json']).as_posix()}\nwrote {(root / res['html']).as_posix()}")
             for dim, lv in res["levels"].items():
-                print(f"  {dim}: {lv}")
+                print(f"  {dim}: {lv} · {engine.fraction(res['coverage'][dim])}")
             if res["previous"]:
                 pv = res["previous"]
                 print(f"compared with {pv['file']}: new {pv['new']}, fixed {pv['fixed']}, unchanged {pv['unchanged']}, "

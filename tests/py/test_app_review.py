@@ -216,7 +216,7 @@ def test_levels_every_level():
     assert list(lv) == list(ar.DIMENSIONS)
     assert lv["security"] == "critical"
     assert lv["privacy"] == "needs_attention"
-    assert lv["architecture"] == "ok"
+    assert lv["architecture"] == "partial"
     assert lv["competitors"] == "not_assessed"  # only informational records
     assert lv["exit"] == "not_assessed"
     assert lv["support"] == "not_assessed"  # no records at all
@@ -401,7 +401,7 @@ def test_render_comparison_and_determinism(tmp_path):
     del prev["checks"][1]["fix"]
     page = ar.render(example(), prev)
     assert "Changes since the previous report" in page and 'class="cmp-new">New findings (1)' in page
-    assert "was OK" in page  # the security card shows its earlier level
+    assert "was Partially assessed" in page  # the security card shows its earlier level
     cur, old, out = tmp_path / "cur.json", tmp_path / "old.json", tmp_path / "report.html"
     cur.write_text(json.dumps(example()), encoding="utf-8")
     old.write_text(json.dumps(prev), encoding="utf-8")
@@ -432,3 +432,39 @@ def test_cli_help_documents_the_subcommands():
 
 def run(*args) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, encoding="utf-8")
+
+
+@pytest.mark.parametrize("language,partial,na", [
+    ("en", "Partially assessed", "Not applicable"),
+    ("hu", "Részben felmért", "Nem alkalmazható"),
+])
+def test_partial_review_coverage(tmp_path, language, partial, na):
+    r = report(rec("functionality", "functionality.tests_exist"),
+               *(rec("functionality", "functionality." + name, "not_assessed")
+                 for name in ("tests_pass", "build_succeeds", "usage_documented")), language=language)
+    before, after = tmp_path / "before.json", tmp_path / "after.json"
+    before.write_text(json.dumps(r), encoding="utf-8")
+    assert ar.levels(r)["functionality"] == "partial"
+    assert "1/4" in run("levels", str(before)).stdout
+    r["checks"][2].update(applicable=False, reason="No build step in this CLI.")
+    after.write_text(json.dumps(r), encoding="utf-8")
+    assert ar.validate(r) == []
+    page = ar.render(r, json.loads(before.read_text(encoding="utf-8")))
+    assert all(s in page for s in (partial, na, "1/3", "1/4"))
+    assert json.loads(run("levels", str(after), "--json").stdout)["coverage"]["functionality"] == {
+        "assessed": 1, "applicable": 3}
+    delta = run("compare", str(before), str(after)).stdout
+    assert "1/4 -> 1/3" in delta and "not_applicable" in delta
+    for i in (1, 3):
+        r["checks"][i] = rec("functionality", r["checks"][i]["check_id"])
+    assert ar.levels(r)["functionality"] == "ok"
+    r["checks"][1] = rec("functionality", "functionality.tests_pass", "failed", "critical")
+    assert ar.levels(r)["functionality"] == "critical"
+
+
+def test_exclusion_requires_a_reason_and_cannot_hide_a_failure():
+    only = rec(status="not_assessed", applicable=False)
+    assert ar.levels(report(only))["security"] == "not_applicable"
+    assert ar.validate(report(dict(only, reason=" ")))
+    assert ar.validate(report(rec(status="failed", applicable=False)))
+    assert ar.validate(report(rec(status="not_assessed", applicable=0)))

@@ -31,6 +31,7 @@
         "confidence": {"enum": ["high", "medium", "low"]},
         "tool": {"type": "string", "minLength": 1, "description": "The analyzer that produced the result, if any."},
         "tool_version": {"type": "string", "minLength": 1},
+        "applicable": {"const": false, "description": "Explicit exclusion, only with not_assessed and a reason. Omit for unknowns."},
         "reason": {"type": "string", "minLength": 1, "description": "Why the check could not be assessed; required for not_assessed."},
         "fix": {"type": "string", "minLength": 1, "description": "The suggested fix; required for failed."},
         "fix_prompt": {"type": "string", "minLength": 1, "description": "A prompt to copy into an agent; without it the report builds one from the title, fix and evidence."}

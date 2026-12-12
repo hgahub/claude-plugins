@@ -13,8 +13,11 @@ interactive, loads nothing). Every check is a yes/no question from the catalog
 (`${CLAUDE_PLUGIN_ROOT}/skills/app-review/assets/checks.json`, at least three per dimension); each record carries
 its evidence (a file and line, a command's exit code and duration, or a URL with its retrieval date), and a failed
 one carries a fix. Each dimension gets a level from its records, by the engine's fixed rule: **critical** when a
-check of `critical` severity failed, **needs attention** for any other failure, **ok** with at least one `ok` and
-no failure, **not assessed** otherwise. A failed `high` check therefore reads "needs attention", not "critical".
+check of `critical` severity failed, **needs attention** for any other failure, **partial** when passes coexist with pending checks,
+**ok** when all applicable scored checks passed, **not applicable** when all records are explicitly excluded,
+**not assessed** otherwise. Report assessed/applicable counts. Informational results do not count.
+Set `"applicable": false` only on a `not_assessed` record with a specific reason why the check cannot apply
+(e.g. no build step in a standalone script). Missing tools, refused commands and uncertainty remain pending. A failed `high` check therefore reads "needs attention", not "critical".
 There is no overall score.
 
 - `REV` = `python3 "${CLAUDE_PLUGIN_ROOT}/skills/app-review/scripts/review.py"` — catalog, analyzers, the

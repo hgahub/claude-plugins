@@ -194,7 +194,12 @@ def test_scan_finds_tracking_sdk_and_sensitive_files(tmp_path, gitenv):
 def test_lockfile_is_required_only_where_dependencies_are_declared(tmp_path, gitenv, manifest, text, status):
     # Found in a repeat run: a pyproject.toml without dependencies was asked for a lockfile.
     repo = make_repo(tmp_path / "r", {manifest: text, "src/a.py": "x = 1\n"})
-    assert by_id(rv.scan(repo, "en", False))["architecture.lockfile"]["status"] == status
+    scan = rv.scan(repo, "en", False)
+    report, errors, _ = rv.assemble(scan, [])
+    assert not errors
+    check = by_id(report)["architecture.lockfile"]
+    assert check["status"] == status
+    assert check.get("applicable", True) == (status != "not_assessed")
 
 
 # --- assembling ---------------------------------------------------------------------------------------------
