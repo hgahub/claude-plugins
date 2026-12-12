@@ -15,7 +15,9 @@ its evidence (a file and line, a command's exit code and duration, or a URL with
 one carries a fix. Each dimension gets a level from its records, by the engine's fixed rule: **critical** when a
 check of `critical` severity failed, **needs attention** for any other failure, **partial** when passes coexist with pending checks,
 **ok** when all applicable scored checks passed, **not applicable** when all records are explicitly excluded,
-**not assessed** otherwise. Report assessed/applicable counts. Informational results do not count.
+**not assessed** otherwise. Report assessed/applicable counts. Informational checks stay outside both counts, even when skipped.
+An unreadable manifest leaves the lockfile check pending unless a missing lockfile is already proven.
+Python 3.11+ uses the standard TOML parser. On Python 3.9–3.10, complex declarations can remain pending.
 Set `"applicable": false` only on a `not_assessed` record with a specific reason why the check cannot apply
 (e.g. no build step in a standalone script). Missing tools, refused commands and uncertainty remain pending. A failed `high` check therefore reads "needs attention", not "critical".
 There is no overall score.

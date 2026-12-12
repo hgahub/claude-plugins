@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -803,3 +804,71 @@ def test_no_receipt_for_changed_checkout_or_destination_inside_it(tmp_path, gite
             assert (repo / "app.py").read_text(encoding="utf-8") == "one\n"
         else:
             assert "changed" in p.stderr
+
+
+def coverage_report(repo, agent):
+    data = rv.scan(repo.resolve(), "en", use_tools=False, strict=True)
+    report, errors, _ = rv.assemble(data, agent)
+    assert not errors, errors
+    assert not rv.strict_errors(repo.resolve(), report, data, [])
+    return report
+
+
+def test_skipping_observations_preserves_scored_coverage(tmp_path, gitenv):
+    repo = make_repo(tmp_path / "r", {"README.md": "For painters. Draw on any screen.\n"})
+    agent = [{"check_id": "competitors.positioning", "status": "ok",
+              "evidence": [{"kind": "file", "path": "README.md", "line": 1}]}]
+    report = coverage_report(repo, agent)
+    assert ar.coverage(report)["competitors"] == {"assessed": 1, "applicable": 1}
+    assert ar.levels(report)["competitors"] == "ok"
+
+
+@pytest.mark.parametrize("name,contents", [
+    ("pyproject.toml", "[project]\ndependencies = ['demo']\n" + "#" * rv.MAX_TEXT_BYTES),
+    ("go.mod", "module example.org/demo\nrequire example.org/lib v1.0.0\n//" + "x" * rv.MAX_TEXT_BYTES),
+], ids=["large-python", "large-go"])
+def test_unreadable_manifest_is_pending(tmp_path, gitenv, name, contents):
+    repo = make_repo(tmp_path / "r", {name: contents})
+    assert rv.read_text(repo, name) is None
+    row = by_id(coverage_report(repo, []))["architecture.lockfile"]
+    assert ar.display_status(row) == "not_assessed"
+
+
+@pytest.mark.parametrize("cid,group", [
+    ("architecture.lockfile", "deterministic_differences"),
+    ("exit.data_export", "judged_differences"),
+])
+def test_repeat_tracks_exclusions(tmp_path, gitenv, cid, group):
+    repo = make_repo(tmp_path / "r", {"README.md": "example\n"})
+    a = coverage_report(repo, [])
+    by_id(a)[cid].pop("applicable", None)
+    b = deepcopy(a)
+    by_id(b)[cid]["applicable"] = False
+    assert not ar.validate(a) and not ar.validate(b)
+    assert [r["check_id"] for r in ar.compare(a, b)["other_changes"]] == [cid]
+    diff, = rv.repeat([a, b])[group]
+    assert diff["check_id"] == cid
+    assert diff["statuses"] == ["not_assessed", "not_applicable"]
+
+
+def test_dependency_after_toml_comment_still_needs_lock(tmp_path, gitenv):
+    repo = make_repo(tmp_path / "r", {"pyproject.toml": '[project]\ndependencies = [\n  # runtime\n  "demo"\n]\n'})
+    row = by_id(coverage_report(repo, []))["architecture.lockfile"]
+    assert ar.display_status(row) == "failed"
+
+
+@pytest.mark.parametrize("locked,expected", [(True, "not_assessed"), (False, "failed")])
+def test_unknown_manifest_preserves_known_failure(tmp_path, gitenv, locked, expected):
+    files = {"app/package.json": '{"dependencies":{"demo":"1"}}', "lib/pyproject.toml": "[project"}
+    if locked:
+        files["app/package-lock.json"] = "{}"
+    row = by_id(coverage_report(make_repo(tmp_path / "r", files), []))["architecture.lockfile"]
+    assert ar.display_status(row) == expected
+
+
+def test_legacy_python_dependency_detection(monkeypatch):
+    monkeypatch.setattr(rv, "tomllib", None)
+    project = '[build-system]\nrequires = ["setuptools"]\n[project]\n'
+    assert rv.python_dependencies(project + 'dependencies = [\n# comment\n"demo"\n]') is True
+    assert rv.python_dependencies(project + 'dependencies = []') is False
+    assert rv.python_dependencies(project + 'dynamic = ["dependencies"]') is None

@@ -311,7 +311,7 @@ def coverage(report: dict) -> dict:
     """Count scored checks in this report. Informational observations carry no verdict."""
     result = {d: {"assessed": 0, "applicable": 0} for d in DIMENSIONS}
     for r in report["checks"]:
-        if display_status(r) in ("informational", "not_applicable"):
+        if r["severity"] == "info" or display_status(r) in ("informational", "not_applicable"):
             continue
         row = result[r["dimension"]]
         row["applicable"] += 1
