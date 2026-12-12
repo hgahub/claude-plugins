@@ -568,6 +568,8 @@ def render(report: dict, previous: Optional[dict] = None) -> str:
         f'<body data-labels="{esc(json.dumps(labels, ensure_ascii=False, sort_keys=True))}">',
         f'<header><h1>{esc(t["title"])} · {esc(report["repository"])}</h1>{head}</header>',
         "<main>",
+        '<p class="muted">' + ("A bizonyítékok eredete offline nem igazolt." if report["language"] == "hu"
+                               else "Offline report. Evidence provenance is unverified.") + "</p>",
         f'<section><h2>{esc(t["overview"])}</h2><p class="muted">{esc(t["no_score"])}</p>'
         f'<div class="dims">{"".join(cards)}</div></section>',
         render_comparison(cmp, t) if cmp else "",
@@ -631,12 +633,12 @@ def main(argv: Optional[list[str]] = None) -> int:
             report = load_json(a.report)
             errs = validate(report)
             if a.json:
-                print(json.dumps({"file": a.report, "valid": not errs, "errors": errs}, ensure_ascii=False, indent=2))
+                print(json.dumps({"file": a.report, "valid": not errs, "provenance": "unverified", "errors": errs}, ensure_ascii=False, indent=2))
             else:
                 for e in errs:
                     print(f"error: {format_error(a.report, e)}")
                 n = len(report.get("checks", [])) if isinstance(report, dict) and isinstance(report.get("checks"), list) else 0
-                print(f"{a.report}: {n} check(s) · {len(errs)} error(s)")
+                print(f"{a.report}: {n} check(s) · {len(errs)} error(s) · provenance unverified")
             return 1 if errs else 0
         if a.cmd == "levels":
             lv = levels(load_report(a.report))

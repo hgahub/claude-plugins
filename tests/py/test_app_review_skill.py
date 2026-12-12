@@ -620,3 +620,108 @@ def test_agent_instructions_symlink_counts_only_inside_the_repository(tmp_path, 
     assert rec["status"] == "ok" and [e["path"] for e in rec["evidence"]] == ["AGENTS.md", "CLAUDE.md"]
     rec = by_id(rv.scan(make_repo(out, APP), "en", use_tools=False))["support.agent_instructions"]
     assert rec["status"] == "failed" and "not readable: AGENTS.md" in rec["summary"]
+
+
+def test_strict_checkout_rejects_stale_and_wrong_evidence(tmp_path, gitenv):
+    repo = make_repo(tmp_path / "r", {"app.py": "one\ntwo\n"})
+    (repo / "untracked").write_text("local", encoding="utf-8")
+    (repo / "app.py").write_text("already dirty\ntwo\n", encoding="utf-8")
+    scan = rv.scan(repo, "en", use_tools=False, strict=True)
+    file_ev = {"kind": "file", "path": "app.py", "line": 1, "end_line": 2}
+
+    def verify(ev, cid="architecture.layers_separated"):
+        report, errors, _ = rv.assemble(scan, [{"check_id": cid, "status": "ok", "evidence": [ev]}])
+        assert not errors
+        return rv.strict_errors(repo, report, scan, [])
+
+    assert not verify(file_ev)
+    for path in ("missing", "untracked", "../r/app.py", str(repo / "app.py")):
+        assert verify(dict(file_ev, path=path))
+    assert verify(dict(file_ev, end_line=3))
+    assert verify(dict(file_ev, path="missing", line=99999, end_line=99999), "functionality.tests_pass")
+    assert verify(file_ev, "functionality.tests_pass")
+    assert verify({"kind": "url", "url": "https://example.org", "retrieved": "2026-01-01"})
+    (repo / "app.py").write_text("different dirty bytes\ntwo\n", encoding="utf-8")
+    assert verify(file_ev)
+    (repo / "app.py").write_text("already dirty\ntwo\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "commit", "--allow-empty", "-qm", "new head"], check=True)
+    assert verify(file_ev)
+
+
+def test_strict_cli_matches_command_receipts_and_counts(tmp_path, gitenv):
+    repo = make_repo(tmp_path / "r", {"app.py": "one\n"})
+    scan, agent, report, receipt = [tmp_path / n for n in ("scan", "agent", "report", "receipt")]
+    p = cli("scan", repo, "--no-tools", "--strict", "-o", scan)
+    assert p.returncode == 0, p.stderr
+
+    def execute(output, dest):
+        p = cli("run", repo, "--receipt", dest, "--other", "--kind", "test", "--",
+                sys.executable, "-c", f"print({output!r})")
+        assert p.returncode == 0, p.stderr
+        return json.loads(p.stdout)
+
+    def write(ev):
+        agent.write_text(json.dumps([{"check_id": "functionality.tests_pass", "status": "ok",
+                                      "evidence": [ev]}]), encoding="utf-8")
+        assert cli("assemble", scan, "--agent", agent, "-o", report).returncode == 0
+
+    args = ("publish", report, "--repo", repo, "--strict", "--scan", scan)
+    ev = execute("3 passed in 0.1s", receipt)
+    write(ev)
+    assert cli(*args).returncode == 1
+    write(dict(ev, output="4 passed"))
+    assert cli(*args, "--receipt", receipt).returncode == 1
+    for i, output in enumerate(("nothing", "0 passed", "1 passed, 1 failed")):
+        invalid = tmp_path / str(i)
+        write(execute(output, invalid))
+        assert cli(*args, "--receipt", invalid).returncode == 1
+    assert not (repo / ".hga").exists()
+    write(ev)
+    ok = cli(*args, "--receipt", receipt)
+    assert ok.returncode == 0 and "matched" in ok.stdout, (ok.stdout, ok.stderr)
+    assert len(list((repo / ".hga/app-review").glob("*.html"))) == 1
+
+
+def test_strict_scan_distinguishes_listing_and_untracked_dependencies(tmp_path, gitenv):
+    repo = make_repo(tmp_path / "r", {"test_empty.py": "", "README.md": "# example\n"})
+    package = repo / "node_modules" / "example" / "package.json"
+    package.parent.mkdir(parents=True)
+    package.write_text('{"license":"MIT"}', encoding="utf-8")
+    scan = rv.scan(repo, "en", use_tools=False, strict=True)
+    report, errors, _ = rv.assemble(scan, [])
+    assert not errors
+    assert by_id(report)["hidden_costs.copyleft_dependencies"]["status"] == "not_assessed"
+    assert by_id(report)["functionality.tests_exist"]["evidence"][0]["kind"] == "command"
+    assert not rv.strict_errors(repo, report, scan, [])
+    by_id(report)["functionality.tests_exist"]["status"] = "not_assessed"
+    assert rv.strict_errors(repo, report, scan, [])
+
+
+def test_offline_validation_labels_provenance(tmp_path):
+    example = REVIEW.parents[1] / "assets/example-report.json"
+    p = subprocess.run([sys.executable, str(REVIEW.with_name("app_review.py")), "validate", str(example),
+                        "--json"], capture_output=True, text=True, encoding="utf-8", check=True)
+    assert json.loads(p.stdout)["provenance"] == "unverified"
+    report = ar.load_report(str(example))
+    assert "provenance is unverified" in ar.render(report)
+    assert "offline nem igazolt" in ar.render(dict(report, language="hu"))
+
+
+@pytest.mark.parametrize("output,passed,failed", [
+    ("# pass 5\n# fail 0\n", 5, 0), ("Ran 2 tests in 0.003s\n\nOK\n", 2, 0),
+    ("test result: ok. 1 passed; 0 failed;", 1, 0), ("2 failed, 4 passed in 1.0s", 4, 2),
+])
+def test_command_counts(output, passed, failed):
+    assert rv.test_counts(output) == {"passed": passed, "failed": failed}
+
+
+def test_no_receipt_for_changed_checkout_or_destination_inside_it(tmp_path, gitenv):
+    repo = make_repo(tmp_path / "r", {"app.py": "one\n"})
+    for dest in (repo / "receipt", tmp_path / "receipt"):
+        p = cli("run", repo, "--receipt", dest, "--other", "--kind", "test",
+                "--", sys.executable, "-c", "open('app.py','w').write('two')")
+        assert p.returncode == 2 and not dest.exists()
+        if dest.parent == repo:
+            assert (repo / "app.py").read_text(encoding="utf-8") == "one\n"
+        else:
+            assert "changed" in p.stderr

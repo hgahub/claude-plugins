@@ -3,10 +3,10 @@
     python3 review.py catalog  [--json]
     python3 review.py tools    [--json]
     python3 review.py commands <repo> [--json]
-    python3 review.py run      <repo> [--timeout S] [--other] -- <command…>
-    python3 review.py scan     <repo> -o <scan.json> [--language en] [--no-tools]
+    python3 review.py run      <repo> [--timeout S] [--other] [--receipt FILE] [--kind test|build|bench] -- <command…>
+    python3 review.py scan     <repo> -o <scan.json> [--language en] [--no-tools] [--strict]
     python3 review.py assemble <scan.json> [--agent <agent.json>] [--language en] -o <report.json>
-    python3 review.py publish  <report.json> --repo <repo> [--no-previous]
+    python3 review.py publish  <report.json> --repo <repo> [--no-previous] [--strict --scan FILE [--receipt FILE]…]
     python3 review.py repeat   <report.json> <report.json> [<report.json>…] [--json]
 
 `catalog` checks and prints `../assets/checks.json`: every dimension, at least three checks each, unique IDs.
@@ -46,6 +46,8 @@ Python standard library only. Exit code: 0 done, 1 invalid catalog, report or ag
 from __future__ import annotations
 
 import argparse
+import hashlib
+import math
 import json
 import os
 import re
@@ -691,6 +693,9 @@ def installed_licenses(repo: Path) -> list[tuple[str, int, str]]:
 
 def check_copyleft(ctx: dict, c: dict) -> dict:
     deps = installed_licenses(ctx["repo"])
+    if ctx.get("strict") and any(rel not in ctx["tracked_set"] for rel, _, _ in deps):
+        return record(c, "not_assessed", reason="Installed licence metadata includes untracked files. "
+                      "The tracked checkout fingerprint cannot establish their contents.")
     if not deps:
         return record(c, "not_assessed", reason="No dependency is installed inside the checkout (node_modules, .venv): "
                       "the licences are read from the installed packages' manifests, without a separate tool.")
@@ -945,13 +950,14 @@ TOOL_CHECKS = {
 }
 
 
-def scan(repo: Path, language: str, use_tools: bool = True) -> dict:
+def scan(repo: Path, language: str, use_tools: bool = True, strict: bool = False) -> dict:
+    before = snapshot(repo) if strict else None
     cat = load_catalog()
     files = tracked(repo)
     texts = [(f, t) for f in files for t in [read_text(repo, f)] if t is not None]
     date = now_iso()
     ctx = {"repo": repo, "files": files, "tracked_set": set(files), "texts": texts, "sources": sources(files),
-           "date": date}
+           "date": date, "strict": strict}
     tools = detect_tools(cat) if use_tools else {n: {"installed": False, **{k: s[k] for k in ("purpose", "install", "network")}}
                                                 for n, s in cat["analyzers"].items()}
     done = {c["check_id"]: SCRIPT_CHECKS[c["check_id"]](ctx, c) for c in cat["checks"] if c["decided_by"] == "script"}
@@ -967,7 +973,7 @@ def scan(repo: Path, language: str, use_tools: bool = True) -> dict:
             done[c["check_id"]] = TOOL_CHECKS[c["check_id"]](ctx, c, tools, cat)
     checks = [done[c["check_id"]] for c in cat["checks"] if c["check_id"] in done]
     dirty = [ln[3:] for ln in git(repo, "status", "--porcelain", "--untracked-files=no").splitlines() if ln.strip()]
-    return {
+    result = {
         "scan": 1,
         "header": {"schema": 1, "skill_version": plugin_version(), "commit": git(repo, "rev-parse", "HEAD").strip(),
                    "date": date, "repository": repo_name(repo), "language": language},
@@ -977,6 +983,19 @@ def scan(repo: Path, language: str, use_tools: bool = True) -> dict:
         "tracked_files": len(files),
         "checks": mask_all(checks),
     }
+    if strict:
+        # A file-presence check can refer to an empty file or binary. Use listing evidence
+        # for those paths instead of inventing a first line.
+        text_files = {rel for rel, text in texts if text}
+        for row in result["checks"]:
+            for index, ev in enumerate(row["evidence"]):
+                if (ev["kind"] == "file" and ev["path"] in ctx["tracked_set"] and ev["path"] not in text_files
+                        and ev["line"] == 1 and not ev.get("excerpt")):
+                    row["evidence"][index] = ev_listing(ev["path"])
+        if before != snapshot(repo):
+            raise UsageError("tracked checkout changed during scan")
+        result["header"]["checkout_sha256"] = before
+    return result
 
 
 # --- repository commands ------------------------------------------------------------------------------------
@@ -1211,8 +1230,9 @@ def previous_report(folder: Path, repository: str, exclude: set) -> Optional[tup
     return (best[1], best[2]) if best else None
 
 
-def publish(report_path: str, repo: Path, use_previous: bool = True) -> dict:
-    report = engine.load_report(report_path)
+def publish(report_path: str, repo: Path, use_previous: bool = True, *, report: Optional[dict] = None) -> dict:
+    if report is None:
+        report = engine.load_report(report_path)
     folder = repo / OUT_DIR
     stem = f"{report['date'][:10]}-{report['commit'][:7]}"
     n, name = 1, stem
@@ -1255,6 +1275,163 @@ def repeat(reports: list[dict]) -> dict:
             "deterministic_differences": deterministic, "judged_differences": judged}
 
 
+# --- local evidence verification ---------------------------------------------------------------------------
+
+def snapshot(repo: Path) -> str:
+    """Bind HEAD, the index and tracked working bytes, even on an already dirty checkout."""
+    digest = hashlib.sha256()
+    digest.update(git(repo, "rev-parse", "HEAD").encode())
+    digest.update(git(repo, "ls-files", "-s", "-z").encode())
+    for rel in tracked(repo):
+        path = repo / rel
+        if path.parent.resolve() != path.parent:
+            raise UsageError("cannot verify a tracked path through a symbolic link")
+        try:
+            if path.is_symlink():
+                value = b"link:" + os.fsencode(os.readlink(path))
+            elif path.is_file():
+                content = hashlib.sha256()
+                with path.open("rb") as f:
+                    for part in iter(lambda: f.read(1024 * 1024), b""):
+                        content.update(part)
+                value = b"file:" + content.digest() + bytes([bool(path.stat().st_mode & 0o111)])
+            elif not path.exists():
+                value = b"missing"
+            else:
+                raise UsageError("strict mode requires regular tracked files, not nested checkouts")
+        except OSError as e:
+            raise UsageError(f"cannot fingerprint tracked files: {e.strerror}") from None
+        digest.update(hashlib.sha256(value).digest())
+    return digest.hexdigest()
+
+
+RUN_TYPES = {"functionality.tests_pass": "test", "performance.tests_duration": "test",
+             "functionality.build_succeeds": "build", "performance.benchmarks_run": "bench"}
+
+
+def test_counts(output: str) -> Optional[dict]:
+    """Recognize common test summaries. Unknown formats must not silently pass."""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", output)
+    passed = re.findall(r"\b(\d+) passed\b", text)
+    failures = re.findall(r"\b(\d+) (?:failed|errors?)\b", text)
+    if passed or failures:
+        return {"passed": sum(map(int, passed)), "failed": sum(map(int, failures))}
+    tap = dict(re.findall(r"(?m)^# (pass|fail) (\d+)\s*$", text))
+    if "pass" in tap and "fail" in tap:
+        return {"passed": int(tap["pass"]), "failed": int(tap["fail"])}
+    run = re.search(r"(?m)^Ran (\d+) tests? in ", text)
+    if run and re.search(r"(?m)^OK\s*$", text):
+        return {"passed": int(run.group(1)), "failed": 0}
+    return None
+
+
+def run_receipt(repo: Path, args) -> dict:
+    dest = Path(args.receipt).resolve()
+    if repo == dest or repo in dest.parents or dest.exists():
+        raise UsageError("use a new receipt file outside the checkout")
+    before = snapshot(repo)
+    listed = list_commands(repo)
+    kind = next((c["kind"] for c in listed if _words(c["command"]) ==
+                 (_words(args.words[0]) if len(args.words) == 1 else args.words)), None)
+    if not kind and args.other:
+        kind = args.kind
+    if not kind or (args.kind and args.kind != kind):
+        raise UsageError("use the listed command kind, or --other --kind test|build|bench")
+    ev = run_command(repo, args.words, args.timeout, args.other)
+    if snapshot(repo) != before:
+        raise UsageError("checkout changed during the command, no receipt issued")
+    receipt = {"snapshot": before, "kind": kind, "result": ev}
+    if kind == "test":
+        receipt["counts"] = test_counts(ev["output"])
+    try:
+        with dest.open("x", encoding="utf-8") as f:
+            json.dump(receipt, f, indent=2)
+    except OSError as e:
+        raise UsageError(f"cannot write receipt: {e.strerror}") from None
+    return ev
+
+
+def command_problem(rec: dict, ev: dict, receipts: list, fingerprint: str) -> Optional[str]:
+    cid = rec["check_id"]
+    kind = RUN_TYPES.get(cid)
+    receipt = next((r for r in receipts if isinstance(r, dict) and r.get("snapshot") == fingerprint
+                    and r.get("kind") == kind and r.get("result") == ev), None)
+    if not kind or not receipt:
+        return "no matching command receipt for this checkout and check"
+    if cid != "performance.tests_duration" and rec["status"] == "ok" and ev["exit_code"] != 0:
+        return "a failed command cannot support a pass"
+    if ev["duration_s"] < 0 or not math.isfinite(ev["duration_s"]):
+        return "invalid duration"
+    if kind == "test":
+        counts = test_counts(ev.get("output", ""))
+        if not counts or counts != receipt.get("counts") or not sum(counts.values()):
+            return "missing, empty or inconsistent test counts"
+        if (cid == "functionality.tests_pass" and rec["status"] == "failed"
+                and not counts["failed"] and ev["exit_code"] == 0):
+            return "a clean test result contradicts the failure"
+        if cid == "functionality.tests_pass" and rec["status"] == "ok" and counts["failed"]:
+            return "test failures contradict the pass"
+        if cid == "performance.tests_duration" and (ev["duration_s"] <= 600) != (rec["status"] == "ok"):
+            return "duration contradicts the verdict"
+    return None
+
+
+def strict_errors(repo: Path, report: dict, scan_data: dict, receipts: list) -> list[str]:
+    """Check consistency with trusted local scan/receipt files. No command is re-executed."""
+    fingerprint = snapshot(repo)
+    if not isinstance(scan_data, dict) or not isinstance(scan_data.get("header"), dict):
+        return ["missing scan header"]
+    header = scan_data["header"]
+    if (fingerprint != header.get("checkout_sha256") or fingerprint != report.get("checkout_sha256")
+            or report["commit"] != git(repo, "rev-parse", "HEAD").strip()
+            or report["repository"] != mask(repo_name(repo))
+            or any(report[k] != header.get(k) for k in ("commit", "repository", "date", "skill_version"))):
+        return ["checkout or scan mismatch: repeat the strict scan and approved commands"]
+    catalog = {c["check_id"]: c for c in load_catalog()["checks"]}
+    if {r["check_id"] for r in report["checks"]} != set(catalog):
+        return ["report does not cover the current catalog"]
+    scanned = scan_data.get("checks")
+    if not isinstance(scanned, list) or not all(isinstance(row, dict) for row in scanned):
+        return ["invalid scan records"]
+    fixed = {cid for cid, c in catalog.items() if c["decided_by"] in ("script", "tool")}
+    if len(scanned) != len(fixed) or any(not isinstance(row.get("check_id"), str) for row in scanned) or {
+            row["check_id"] for row in scanned} != fixed:
+        return ["scan does not cover the current script and tool checks"]
+    baseline, errors, _ = assemble(scan_data, [])
+    if errors:
+        return ["invalid scan records"]
+    source = {r["check_id"]: r for r in baseline["checks"]}
+    files = set(tracked(repo))
+    for rec in report["checks"]:
+        cid = rec["check_id"]
+        check = catalog[cid]
+        if any(rec[k] != check[k] for k in ("dimension", "severity", "title", "evidence_type")):
+            errors.append(f"{cid}: catalog metadata mismatch")
+        if cid in fixed and rec != source[cid]:
+            errors.append(f"{cid}: differs from scan")
+        if cid not in fixed:
+            allowed = ("informational", "not_assessed") if informational(check) else ("ok", "failed", "not_assessed")
+            if rec["status"] not in allowed or (rec["status"] == "informational" and not rec["evidence"]):
+                errors.append(f"{cid}: invalid status or missing web evidence")
+        for ev in rec["evidence"]:
+            expected = {"run": "command", "web": "url", "agent": "file"}.get(check["decided_by"])
+            if expected and ev["kind"] != expected:
+                errors.append(f"{cid}: expected {expected} evidence")
+                continue
+            if ev["kind"] == "file":
+                path = ev["path"]
+                text = read_text(repo, path) if path in files else None
+                if text is None or ev.get("end_line", ev["line"]) > len(text.splitlines()):
+                    errors.append(f"{cid}: file is not tracked text or range is outside it")
+            elif check["decided_by"] == "run":
+                problem = command_problem(rec, ev, receipts, fingerprint)
+                if problem:
+                    errors.append(f"{cid}: {problem}")
+    if snapshot(repo) != fingerprint:
+        errors.append("checkout changed during verification")
+    return errors
+
+
 # --- command line -------------------------------------------------------------------------------------------
 
 def main(argv: Optional[list] = None) -> int:
@@ -1271,11 +1448,14 @@ def main(argv: Optional[list] = None) -> int:
     p = sub.add_parser("commands")
     p.add_argument("repo")
     p.add_argument("--json", action="store_true")
-    p = sub.add_parser("run", usage="review.py run <repo> [--timeout S] [--other] -- <command…>")
+    p = sub.add_parser("run", usage="review.py run <repo> [options] -- <command…>")
     p.add_argument("repo")
     p.add_argument("--timeout", type=int, default=900)
     p.add_argument("--other", action="store_true", help="a command the user named themself, not one `commands` lists")
+    p.add_argument("--receipt", help="save a local command receipt outside the repository")
+    p.add_argument("--kind", choices=("test", "build", "bench"))
     p = sub.add_parser("scan")
+    p.add_argument("--strict", action="store_true", help="bind to HEAD, the index and tracked working bytes")
     p.add_argument("repo")
     p.add_argument("-o", "--output", required=True)
     p.add_argument("--language", default="en")
@@ -1289,6 +1469,9 @@ def main(argv: Optional[list] = None) -> int:
     p.add_argument("report")
     p.add_argument("--repo", required=True)
     p.add_argument("--no-previous", action="store_true")
+    p.add_argument("--strict", action="store_true", help="check the report against local scan and receipts")
+    p.add_argument("--scan", help="original strict scan file")
+    p.add_argument("--receipt", action="append", default=[], help="one per approved command")
     p = sub.add_parser("repeat")
     p.add_argument("reports", nargs="+")
     p.add_argument("--json", action="store_true")
@@ -1341,11 +1524,13 @@ def main(argv: Optional[list] = None) -> int:
             for name in ("SIGTERM", "SIGHUP"):
                 if hasattr(signal, name):
                     signal.signal(getattr(signal, name), lambda signum, frame: sys.exit(128 + signum))
-            print(json.dumps(run_command(repo_root(a.repo), a.words, a.timeout, a.other), ensure_ascii=False, indent=2))
+            repo = repo_root(a.repo)
+            ev = run_receipt(repo, a) if a.receipt else run_command(repo, a.words, a.timeout, a.other)
+            print(json.dumps(ev, ensure_ascii=False, indent=2))
             return 0
         if a.cmd == "scan":
             repo = repo_root(a.repo)
-            data = scan(repo, a.language, not a.no_tools)
+            data = scan(repo, a.language, not a.no_tools, strict=a.strict)
             out = Path(a.output).resolve()
             if out == repo or repo in out.parents:
                 raise UsageError("write the scan outside the repository (the review changes nothing in it but "
@@ -1382,8 +1567,21 @@ def main(argv: Optional[list] = None) -> int:
             print(f"wrote {a.output}: {len(report['checks'])} check(s) · {len(errs)} error(s)")
             return 1 if errs else 0
         if a.cmd == "publish":
-            res = publish(a.report, repo_root(a.repo), not a.no_previous)
             root = repo_root(a.repo)
+            report = engine.load_report(a.report)
+            if a.strict or a.scan or a.receipt:
+                if not a.scan:
+                    raise UsageError("strict publication requires --scan")
+                errors = strict_errors(root, report, engine.load_json(a.scan),
+                                       [engine.load_json(path) for path in a.receipt])
+                if errors:
+                    for error in errors:
+                        print(f"error: {error}")
+                    return 1
+                print("Evidence matched local checkout and records. Publisher identity is unverified.")
+            else:
+                print("Offline publication: evidence provenance unverified.")
+            res = publish(a.report, root, not a.no_previous, report=report)
             print(f"wrote {(root / res['json']).as_posix()}\nwrote {(root / res['html']).as_posix()}")
             for dim, lv in res["levels"].items():
                 print(f"  {dim}: {lv}")
