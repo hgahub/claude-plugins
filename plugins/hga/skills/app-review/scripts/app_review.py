@@ -19,7 +19,9 @@ subcommand validates its input reports first; `validate` also checks the rules t
 Levels, per dimension, from its records (deterministic; there is no overall score):
   critical         a `failed` record of `critical` severity
   needs_attention  any other `failed` record
-  ok               at least one `ok` record and no `failed` one
+  partial          at least one pass with applicable checks still unassessed and no failures
+  ok               at least one pass, no failed or pending checks
+  not_applicable   all records explicitly excluded with applicable=false and a reason
   not_assessed     no `ok` or `failed` record (only `not_assessed` / `informational`, or none)
 
 `compare` matches the records by `check_id`: new findings (now `failed`, before not), fixed ones (`failed` before,
@@ -57,10 +59,10 @@ DIMENSIONS = (
     "architecture", "security", "functionality", "hidden_functions", "competitors", "performance",
     "reliability", "privacy", "support", "hidden_costs", "exit",
 )
-STATUSES = ("failed", "not_assessed", "informational", "ok")  # display order: findings first
+STATUSES = ("failed", "not_assessed", "not_applicable", "informational", "ok")  # display order: findings first
 SEVERITIES = ("critical", "high", "medium", "low", "info")  # highest first
 EVIDENCE_TYPES = ("code", "hosting_metadata", "run", "web")
-LEVELS = ("critical", "needs_attention", "ok", "not_assessed")
+LEVELS = ("critical", "needs_attention", "partial", "ok", "not_assessed", "not_applicable")
 
 # The same kind of check as the knowledge base validator (skills/knowledge/scripts/validate_kb.py); a test keeps
 # the two lists in step. One difference: a report talks about secrets ("token: rotated", "secret: committed"), so
@@ -250,6 +252,8 @@ def validate(report: Any, schema: Optional[dict] = None) -> list[dict]:
                 add(p, "evidence-required", f"a `{status}` record needs at least one evidence item")
             if status == "not_assessed" and not (isinstance(rec.get("reason"), str) and rec["reason"].strip()):
                 add(p, "reason-required", "a `not_assessed` record needs a `reason`")
+            if "applicable" in rec and status != "not_assessed":
+                add(p, "invalid-exclusion", "only not_assessed checks may be excluded")
             if status == "failed" and not (isinstance(rec.get("fix"), str) and rec["fix"].strip()):
                 add(p, "fix-required", "a `failed` record needs a `fix`")
             cid = rec.get("check_id")
@@ -298,18 +302,43 @@ def format_error(path: str, e: dict) -> str:
 
 # --- levels and comparison --------------------------------------------------------------------------------
 
+def display_status(rec: dict) -> str:
+    # Preserve the schema-1 status for consumers that only understand not_assessed.
+    return "not_applicable" if rec.get("applicable") is False else rec["status"]
+
+
+def coverage(report: dict) -> dict:
+    """Count scored checks in this report. Informational observations carry no verdict."""
+    result = {d: {"assessed": 0, "applicable": 0} for d in DIMENSIONS}
+    for r in report["checks"]:
+        if r["severity"] == "info" or display_status(r) in ("informational", "not_applicable"):
+            continue
+        row = result[r["dimension"]]
+        row["applicable"] += 1
+        if r["status"] in ("ok", "failed"):
+            row["assessed"] += 1
+    return result
+
+
+def fraction(counts: dict) -> str:
+    return f"{counts['assessed']}/{counts['applicable']}"
+
+
 def levels(report: dict) -> dict[str, str]:
-    """Each dimension's level, in the fixed dimension order."""
+    counts = coverage(report)
     out = {}
     for dim in DIMENSIONS:
         recs = [r for r in report["checks"] if r["dimension"] == dim]
         failed = [r for r in recs if r["status"] == "failed"]
+        c = counts[dim]
         if any(r["severity"] == SEVERITIES[0] for r in failed):
             out[dim] = "critical"
         elif failed:
             out[dim] = "needs_attention"
-        elif any(r["status"] == "ok" for r in recs):
-            out[dim] = "ok"
+        elif c["assessed"]:
+            out[dim] = "ok" if c["assessed"] == c["applicable"] else "partial"
+        elif recs and all(display_status(r) == "not_applicable" for r in recs):
+            out[dim] = "not_applicable"
         else:
             out[dim] = "not_assessed"
     return out
@@ -317,7 +346,7 @@ def levels(report: dict) -> dict[str, str]:
 
 def _brief(rec: dict) -> dict:
     return {"check_id": rec["check_id"], "dimension": rec["dimension"], "title": rec["title"],
-            "severity": rec["severity"], "status": rec["status"]}
+            "severity": rec["severity"], "status": display_status(rec)}
 
 
 def compare(previous: dict, current: dict) -> dict:
@@ -342,7 +371,7 @@ def compare(previous: dict, current: dict) -> dict:
         if b is None:
             result["only_in_previous"].append(_brief(a))
             continue
-        entry = dict(_brief(b), before=a["status"], after=b["status"])
+        entry = dict(_brief(b), before=display_status(a), after=display_status(b))
         del entry["status"]
         if a["status"] == "failed" and b["status"] == "failed":
             result["unchanged"].append(entry)
@@ -350,8 +379,9 @@ def compare(previous: dict, current: dict) -> dict:
             result["new"].append(entry)
         elif a["status"] == "failed" and b["status"] == "ok":
             result["fixed"].append(entry)
-        elif a["status"] != b["status"]:
+        elif display_status(a) != display_status(b):
             result["other_changes"].append(entry)
+    result["coverage"] = {"before": coverage(previous), "after": coverage(current)}
     la, lb = levels(previous), levels(current)
     result["levels"] = {d: {"before": la[d], "after": lb[d], "changed": la[d] != lb[d]} for d in DIMENSIONS}
     return result
@@ -380,8 +410,10 @@ TEXT = {
             "reliability": "Reliability", "privacy": "Privacy", "support": "Support", "hidden_costs": "Hidden costs",
             "exit": "Exit",
         },
-        "levels": {"critical": "Critical", "needs_attention": "Needs attention", "ok": "OK", "not_assessed": "Not assessed"},
-        "statuses": {"failed": "Failed", "not_assessed": "Not assessed", "informational": "Informational", "ok": "OK"},
+        "coverage": "Assessed / applicable",
+        "levels": {"partial": "Partially assessed", "not_applicable": "Not applicable",
+                   "critical": "Critical", "needs_attention": "Needs attention", "ok": "OK", "not_assessed": "Not assessed"},
+        "statuses": {"not_applicable": "Not applicable", "failed": "Failed", "not_assessed": "Not assessed", "informational": "Informational", "ok": "OK"},
         "evidence_types": {"code": "Code", "hosting_metadata": "Hosting metadata", "run": "Run", "web": "Web"},
         "severities": {"critical": "critical", "high": "high", "medium": "medium", "low": "low", "info": "info"},
         "confidences": {"high": "high", "medium": "medium", "low": "low"},
@@ -408,8 +440,10 @@ TEXT = {
             "reliability": "Megbízhatóság", "privacy": "Adatvédelem", "support": "Support és élőség",
             "hidden_costs": "Rejtett költségek", "exit": "Kilépés",
         },
-        "levels": {"critical": "Kritikus", "needs_attention": "Figyelmet kér", "ok": "Rendben", "not_assessed": "Nem felmért"},
-        "statuses": {"failed": "Hibás", "not_assessed": "Nem felmért", "informational": "Tájékoztató", "ok": "Rendben"},
+        "coverage": "Felmért / alkalmazható",
+        "levels": {"partial": "Részben felmért", "not_applicable": "Nem alkalmazható",
+                   "critical": "Kritikus", "needs_attention": "Figyelmet kér", "ok": "Rendben", "not_assessed": "Nem felmért"},
+        "statuses": {"not_applicable": "Nem alkalmazható", "failed": "Hibás", "not_assessed": "Nem felmért", "informational": "Tájékoztató", "ok": "Rendben"},
         "evidence_types": {"code": "Kód", "hosting_metadata": "Tárhely-metaadat", "run": "Futtatás", "web": "Web"},
         "severities": {"critical": "kritikus", "high": "magas", "medium": "közepes", "low": "alacsony", "info": "info"},
         "confidences": {"high": "magas", "medium": "közepes", "low": "alacsony"},
@@ -455,12 +489,12 @@ def render_evidence(e: dict, t: dict) -> str:
 
 
 def _sort_key(rec: dict) -> tuple:
-    return (DIMENSIONS.index(rec["dimension"]), STATUSES.index(rec["status"]),
+    return (DIMENSIONS.index(rec["dimension"]), STATUSES.index(display_status(rec)),
             SEVERITIES.index(rec["severity"]), rec["check_id"])
 
 
 def render_finding(report: dict, rec: dict, n: int, t: dict) -> str:
-    dim, status, ev = rec["dimension"], rec["status"], rec["evidence_type"]
+    dim, status, ev = rec["dimension"], display_status(rec), rec["evidence_type"]
     parts = [
         f'<details class="finding" data-dimension="{esc(dim)}" data-status="{esc(status)}" data-evidence="{esc(ev)}">',
         f'<summary><span class="badge st-{esc(status)}">{esc(t["statuses"][status])}</span> '
@@ -523,18 +557,22 @@ def render(report: dict, previous: Optional[dict] = None) -> str:
     js = (ASSETS / "report.js").read_text(encoding="utf-8")
     labels = {"shown": t["shown"], "none": t["none"], "copied": t["copied"], "copy": t["copy"],
               "copy_failed": t["copy_failed"]}
+    current = coverage(report)
     cards = []
     for dim in DIMENSIONS:
         recs = [r for r in report["checks"] if r["dimension"] == dim]
-        counts = " · ".join(f'{esc(t["statuses"][s])}: {sum(1 for r in recs if r["status"] == s)}'
-                            for s in STATUSES if any(r["status"] == s for r in recs))
+        counts = " · ".join(f'{esc(t["statuses"][s])}: {sum(1 for r in recs if display_status(r) == s)}'
+                            for s in STATUSES if any(display_status(r) == s for r in recs))
         was = ""
         if cmp and cmp["levels"][dim]["changed"]:
             was = f'<span class="was">{esc(t["level_change"].format(before=t["levels"][cmp["levels"][dim]["before"]]))}</span>'
+        if cmp and cmp["coverage"]["before"][dim] != current[dim]:
+            was += f' · {esc(t["level_change"].format(before=fraction(cmp["coverage"]["before"][dim])))}'
         cards.append(
             f'<button type="button" class="dim lv-{lv[dim]}" data-dimension="{dim}">'
             f'<span class="dname">{esc(t["dimensions"][dim])}</span>'
             f'<span class="level">{esc(t["levels"][lv[dim]])}</span>{was}'
+            f'<span class="counts">{esc(t["coverage"])}: {fraction(current[dim])}</span>'
             f'<span class="counts">{counts}</span></button>'
         )
     findings = [render_finding(report, rec, n, t) for n, rec in enumerate(sorted(report["checks"], key=_sort_key))]
@@ -585,10 +623,10 @@ def render(report: dict, previous: Optional[dict] = None) -> str:
 
 # --- command line -----------------------------------------------------------------------------------------
 
-def _print_levels_text(lv: dict) -> None:
+def _print_levels_text(lv: dict, counts: dict, t: dict) -> None:
     width = max(map(len, DIMENSIONS))
     for dim in DIMENSIONS:
-        print(f"{dim.ljust(width)}  {lv[dim]}")
+        print(f"{dim.ljust(width)}  {lv[dim]} · {t['levels'][lv[dim]]} · {t['coverage']}: {fraction(counts[dim])}")
 
 
 def _print_compare_text(cmp: dict) -> None:
@@ -600,6 +638,9 @@ def _print_compare_text(cmp: dict) -> None:
             change = f"{it['before']} -> {it['after']}" if "before" in it else it["status"]
             print(f"  {it['check_id']} ({it['dimension']}, {change})")
     for dim, ch in cmp["levels"].items():
+        a, b = (fraction(cmp["coverage"][side][dim]) for side in ("before", "after"))
+        if a != b:
+            print(f"coverage {dim}: {a} -> {b}")
         if ch["changed"]:
             print(f"level {dim}: {ch['before']} -> {ch['after']}")
 
@@ -641,11 +682,12 @@ def main(argv: Optional[list[str]] = None) -> int:
                 print(f"{a.report}: {n} check(s) · {len(errs)} error(s) · provenance unverified")
             return 1 if errs else 0
         if a.cmd == "levels":
-            lv = levels(load_report(a.report))
+            report = load_report(a.report)
+            lv = levels(report)
             if a.json:
-                print(json.dumps({"schema": 1, "levels": lv}, indent=2))
+                print(json.dumps({"schema": 1, "levels": lv, "coverage": coverage(report)}, indent=2))
             else:
-                _print_levels_text(lv)
+                _print_levels_text(lv, coverage(report), ui_text(report["language"]))
             return 0
         if a.cmd == "compare":
             cmp = compare(load_report(a.previous), load_report(a.current))

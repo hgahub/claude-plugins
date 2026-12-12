@@ -62,6 +62,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    tomllib = None
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import app_review as engine  # noqa: E402  (the report engine, next to this file)
@@ -244,7 +249,7 @@ def record(check: dict, status: str, summary: Optional[str] = None, evidence: Op
         r["summary"] = summary
     if reason:
         r["reason"] = reason
-    r.update({k: v for k, v in extra.items() if v})
+    r.update({k: v for k, v in extra.items() if v or k == "applicable"})
     return r
 
 
@@ -297,24 +302,73 @@ def check_manifest(ctx: dict, c: dict) -> dict:
                   [ev_listing(f"{len(ctx['files'])} tracked files; source files, no manifest")])
 
 
-def declares_dependencies(repo: Path, manifest: str) -> bool:
-    """False only for a package.json or pyproject.toml that plainly declares no dependency (nothing to lock)."""
-    text = read_text(repo, manifest) or ""
+def python_dependencies(text: str) -> Optional[bool]:
+    """Return None when absence of dependencies cannot be established."""
+    if tomllib is None:
+        # Python 3.9/3.10 have no TOML parser. Recognize simple declarations only.
+        section = ""
+        lines = iter(text.splitlines())
+        for line in lines:
+            line = line.partition("#")[0].strip()
+            if not line:
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                section = line[1:-1].strip()
+                continue
+            if section == "build-system":
+                continue  # build backend requirements are not project dependencies
+            key, sep, value = line.partition("=")
+            if not sep or not value.strip() or not re.fullmatch(r"[\w-]+", key.strip()):
+                return None
+            if section == "project" and key.strip() == "dependencies":
+                value = value.strip()
+                if value == "[":
+                    items = (item.partition("#")[0].strip() for item in lines)
+                    value += next((item for item in items if item), "")
+                if re.fullmatch(r"\[\s*\]", value):
+                    continue
+                return True if re.match(r"\[\s*['\"]", value) else None
+            if section in ("tool.poetry.dependencies", "tool.poetry.dev-dependencies"):
+                if key.strip() != "python":
+                    return True
+            elif section in ("project.optional-dependencies", "dependency-groups"):
+                return True
+            elif section != "project" or key.strip() == "dynamic":
+                return None
+        return False
+
+    try:
+        data = tomllib.loads(text)
+        project = data.get("project", {})
+        poetry = data.get("tool", {}).get("poetry", {})
+        if (project.get("dependencies") or project.get("optional-dependencies")
+                or data.get("dependency-groups") or any(
+                    dep != "python" for group in ("dependencies", "dev-dependencies")
+                    for dep in poetry.get(group, {}))
+                or any(group.get("dependencies") for group in poetry.get("group", {}).values())):
+            return True
+        if any(key in project.get("dynamic", []) for key in ("dependencies", "optional-dependencies")):
+            return None
+        return False
+    except (ValueError, AttributeError, TypeError, RecursionError):
+        return None
+
+
+def declares_dependencies(repo: Path, manifest: str) -> Optional[bool]:
+    text = read_text(repo, manifest)
+    if text is None or not text.strip() or "\ufffd" in text:
+        return None
     if base(manifest) == "package.json":
         try:
             data = json.loads(text)
-        except ValueError:
-            return True
-        return not isinstance(data, dict) or any(data.get(k) for k in (
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        return any(data.get(k) for k in (
             "dependencies", "devDependencies", "optionalDependencies", "peerDependencies"))
     if base(manifest) == "pyproject.toml":
-        if re.search(r"^\s*dependencies\s*=\s*\[\s*['\"]", text, re.M):
-            return True
-        poetry = re.search(r"^\[tool\.poetry\.(?:dev-)?dependencies\]\s*\n(.*?)(?=^\[|\Z)", text, re.M | re.S)
-        if poetry and any(ln.split("=")[0].strip() not in ("", "python") for ln in poetry.group(1).splitlines()
-                          if "=" in ln and not ln.lstrip().startswith("#")):
-            return True
-        return bool(re.search(r"^\[(?:project\.optional-dependencies|dependency-groups)\]", text, re.M))
+        return python_dependencies(text)
     if base(manifest) == "go.mod":
         return "require" in text
     return True
@@ -322,10 +376,17 @@ def declares_dependencies(repo: Path, manifest: str) -> bool:
 
 def check_lockfile(ctx: dict, c: dict) -> dict:
     files = set(ctx["files"])
-    relevant = [f for f in ctx["files"] if base(f) in LOCKFILES and not vendored(f)
-                and declares_dependencies(ctx["repo"], f)]
-    if not relevant:
-        return record(c, "not_assessed", reason="No tracked manifest that declares dependencies in an ecosystem with "
+    relevant, unknown = [], []
+    for path in ctx["files"]:
+        if base(path) not in LOCKFILES or vendored(path):
+            continue
+        declared = declares_dependencies(ctx["repo"], path)
+        if declared is None:
+            unknown.append(path)
+        elif declared:
+            relevant.append(path)
+    if not relevant and not unknown:
+        return record(c, "not_assessed", applicable=False, reason="No tracked manifest that declares dependencies in an ecosystem with "
                       "a lockfile: there is nothing to lock.")
     missing = []
     for m in relevant:
@@ -342,6 +403,8 @@ def check_lockfile(ctx: dict, c: dict) -> dict:
     if missing:
         return record(c, "failed", f"{len(missing)} manifest(s) without a lockfile: {', '.join(missing[:5])}",
                       [ev_file(m, 1, f"no {' / '.join(LOCKFILES[base(m)][:3])} next to it") for m in missing])
+    if unknown:
+        return record(c, "not_assessed", reason="Could not determine dependencies in: " + ", ".join(unknown[:5]))
     return record(c, "ok", f"Every one of the {len(relevant)} manifest(s) has a lockfile.",
                   [ev_file(m) for m in relevant[:5]])
 
@@ -1160,7 +1223,7 @@ DEFAULT_REASON = {
     "script": "The scan did not decide this check.",
     "tool": "The scan did not decide this check.",
 }
-AGENT_KEYS = {"check_id", "status", "summary", "evidence", "confidence", "reason", "fix", "fix_prompt", "tool",
+AGENT_KEYS = {"applicable", "check_id", "status", "summary", "evidence", "confidence", "reason", "fix", "fix_prompt", "tool",
               "tool_version"}
 
 
@@ -1202,12 +1265,14 @@ def assemble(scan_data: dict, agent: list, language: Optional[str] = None) -> tu
         out = {"dimension": c["dimension"], "check_id": cid, "title": c["title"], "severity": c["severity"],
                "status": r.get("status"), "evidence_type": c["evidence_type"], "evidence": r.get("evidence") or [],
                "confidence": r.get("confidence") or ("high" if c["decided_by"] in ("script", "tool") else "medium")}
+        if "applicable" in r:
+            out["applicable"] = r["applicable"]
         for key in ("summary", "tool", "tool_version", "reason", "fix", "fix_prompt"):
             if r.get(key):
                 out[key] = r[key]
         if out["status"] == "failed" and not out.get("fix"):
             out["fix"] = c["fix"]
-        if out["status"] == "not_assessed" and not out.get("reason"):
+        if out["status"] == "not_assessed" and "applicable" not in out and not out.get("reason"):
             out["reason"] = DEFAULT_REASON[c["decided_by"]]
         checks.append(out)
     header = dict(scan_data["header"])
@@ -1261,7 +1326,7 @@ def publish(report_path: str, repo: Path, use_previous: bool = True, *, report: 
     with open(html_path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(engine.render(report, prev[1] if prev else None))
     result = {"json": json_path.relative_to(repo).as_posix(), "html": html_path.relative_to(repo).as_posix(),
-              "levels": engine.levels(report), "previous": None}
+              "levels": engine.levels(report), "coverage": engine.coverage(report), "previous": None}
     if prev:
         cmp = engine.compare(prev[1], report)
         result["previous"] = {"file": prev[0].relative_to(repo).as_posix(),
@@ -1278,13 +1343,12 @@ def repeat(reports: list[dict]) -> dict:
     for cid in ids:
         recs = [next((c for c in r["checks"] if c["check_id"] == cid), None) for r in reports]
         by = cat.get(cid, {}).get("decided_by", "agent")
+        statuses = [engine.display_status(c) if c else None for c in recs]
         if by in ("script", "tool"):
-            values = {json.dumps([c and c["status"], c and c.get("summary")]) for c in recs}
-            if len(values) > 1:
-                deterministic.append({"check_id": cid, "statuses": [c and c["status"] for c in recs]})
-        else:
-            if len({c and c["status"] for c in recs}) > 1:
-                judged.append({"check_id": cid, "decided_by": by, "statuses": [c and c["status"] for c in recs]})
+            if len(set(statuses)) > 1 or len({c and c.get("summary") for c in recs}) > 1:
+                deterministic.append({"check_id": cid, "statuses": statuses})
+        elif len(set(statuses)) > 1:
+            judged.append({"check_id": cid, "decided_by": by, "statuses": statuses})
     return {"reports": len(reports), "same_commit": len(commits) == 1,
             "deterministic_differences": deterministic, "judged_differences": judged}
 
@@ -1605,7 +1669,7 @@ def main(argv: Optional[list] = None) -> int:
             res = publish(a.report, root, not a.no_previous, report=report)
             print(f"wrote {(root / res['json']).as_posix()}\nwrote {(root / res['html']).as_posix()}")
             for dim, lv in res["levels"].items():
-                print(f"  {dim}: {lv}")
+                print(f"  {dim}: {lv} · {engine.fraction(res['coverage'][dim])}")
             if res["previous"]:
                 pv = res["previous"]
                 print(f"compared with {pv['file']}: new {pv['new']}, fixed {pv['fixed']}, unchanged {pv['unchanged']}, "
